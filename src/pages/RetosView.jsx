@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ASSETS,
   EmptyStateCard,
@@ -49,6 +49,128 @@ import {
   getActiveSponsorsByLevel,
 } from '../components/SponsorPlacements';
 
+
+/* ==========================================================================
+   ORDEN CRONOLÓGICO PERÚ (HOY | PRÓXIMOS | PASADOS) + AUTO-LIMPIEZA PENDING
+   ========================================================================== */
+const MAX_ACTIVE_OUTGOING_PENDING = 3;
+
+function getPeruTodayIso() {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Lima' });
+}
+
+function addDaysIsoPeru(isoDate, deltaDays) {
+  const [y, m, d] = String(isoDate).split('-').map((n) => Number(n) || 1);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    dt.getUTCDate()
+  ).padStart(2, '0')}`;
+}
+
+function getChallengeScheduledMs(ch) {
+  const raw = ch?.scheduledIso || ch?.scheduledAt || ch?.createdAt;
+  if (!raw) return 0;
+  const ms = new Date(raw).getTime();
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+function getChallengePeruDateIso(ch) {
+  const ms = getChallengeScheduledMs(ch);
+  if (!ms) return '';
+  return new Date(ms).toLocaleDateString('en-CA', { timeZone: 'America/Lima' });
+}
+
+function isPendingChallengeExpired(ch) {
+  if (!ch || ch.status !== 'PENDING') return false;
+  const ms = getChallengeScheduledMs(ch);
+  return ms > 0 && Date.now() > ms;
+}
+
+function classifyChallengeTimeBucket(ch, todayPeruIso) {
+  if (!ch) return 'PASADOS';
+  if (
+    ch.status === 'FINISHED' ||
+    ch.status === 'EXPIRED_NO_RESULT' ||
+    ch.status === 'DECLINED' ||
+    isChallengeExpiredWithoutResult(ch) ||
+    isPendingChallengeExpired(ch)
+  ) {
+    return 'PASADOS';
+  }
+  if (
+    ch.status === 'IN_PLAY' ||
+    ch.status === 'SCORE_PROPOSED' ||
+    ch.status === 'DISPUTED'
+  ) {
+    return 'HOY';
+  }
+  const schedDateIso = getChallengePeruDateIso(ch);
+  if (!schedDateIso || schedDateIso === todayPeruIso) return 'HOY';
+  if (schedDateIso > todayPeruIso) return 'PROXIMOS';
+  return 'PASADOS';
+}
+
+function sortTodayChallengesByHour(list) {
+  const tier = (st) => {
+    if (st === 'IN_PLAY') return 0;
+    if (st === 'SCORE_PROPOSED') return 1;
+    if (st === 'DISPUTED') return 2;
+    return 3; // SCHEDULED & PENDING ordenados estrictamente por hora exacta
+  };
+  return [...list].sort((a, b) => {
+    const tDiff = tier(a.status) - tier(b.status);
+    if (tDiff !== 0) return tDiff;
+    return getChallengeScheduledMs(a) - getChallengeScheduledMs(b);
+  });
+}
+
+function sortUpcomingChallengesChrono(list) {
+  return [...list].sort((a, b) => getChallengeScheduledMs(a) - getChallengeScheduledMs(b));
+}
+
+function sortPastChallengesRecentFirst(list) {
+  const getEndMs = (ch) => {
+    const fin = ch?.finishedAt ? new Date(ch.finishedAt).getTime() : 0;
+    return fin && !Number.isNaN(fin) ? fin : getChallengeScheduledMs(ch);
+  };
+  return [...list].sort((a, b) => getEndMs(b) - getEndMs(a));
+}
+
+function formatPeruDayHeading(dateIso, todayPeruIso) {
+  if (!dateIso) return 'Fecha por confirmar';
+  const tomorrowIso = addDaysIsoPeru(todayPeruIso, 1);
+  const dt = new Date(`${dateIso}T12:00:00-05:00`);
+  const pretty = dt.toLocaleDateString('es-PE', {
+    timeZone: 'America/Lima',
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+  });
+  const cap = pretty.charAt(0).toUpperCase() + pretty.slice(1);
+  if (dateIso === todayPeruIso) return `Hoy · ${cap}`;
+  if (dateIso === tomorrowIso) return `Mañana · ${cap}`;
+  return cap;
+}
+
+function groupUpcomingByPeruDay(list, todayPeruIso) {
+  const groups = [];
+  const byIso = new Map();
+  list.forEach((ch) => {
+    const iso = getChallengePeruDateIso(ch) || 'sin-fecha';
+    if (!byIso.has(iso)) {
+      const grp = {
+        dateIso: iso,
+        label: formatPeruDayHeading(iso === 'sin-fecha' ? '' : iso, todayPeruIso),
+        items: [],
+      };
+      byIso.set(iso, grp);
+      groups.push(grp);
+    }
+    byIso.get(iso).items.push(ch);
+  });
+  return groups;
+}
+
 export default function RetosView({
   players = [],
   clubs = INITIAL_CLUBS,
@@ -81,7 +203,12 @@ export default function RetosView({
   const [rivalSearch, setRivalSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [onlyInRange, setOnlyInRange] = useState(true);
-  const [boardFilter, setBoardFilter] = useState('ALL');
+  const [boardTimeTab, setBoardTimeTab] = useState('HOY'); // 'HOY' | 'PROXIMOS' | 'PASADOS'
+  const [myTimeTab, setMyTimeTab] = useState('HOY'); // 'HOY' | 'PROXIMOS' | 'PASADOS'
+  const [showAllBoardPast, setShowAllBoardPast] = useState(false);
+  const [showAllMyPast, setShowAllMyPast] = useState(false);
+  const userPickedBoardTabRef = useRef(false);
+  const userPickedMyTabRef = useRef(false);
 
   const [challengeTarget, setChallengeTarget] = useState(null);
   const [activeScoreboardId, setActiveScoreboardId] = useState(null);
@@ -134,55 +261,112 @@ export default function RetosView({
     [challenges]
   );
 
+  const todayPeruIso = getPeruTodayIso();
+
   const incomingPending = useMemo(() => {
     if (!currentUser?.id) return [];
     return (challenges || []).filter(
-      (c) => c.status === 'PENDING' && c.playerBId === currentUser.id
+      (c) =>
+        c.status === 'PENDING' &&
+        c.playerBId === currentUser.id &&
+        !isPendingChallengeExpired(c)
     );
   }, [challenges, currentUser]);
 
-  // Paso 8F: ocultar expirados sin resultado (>6h sin árbitro) y resultados >72h en Retos
-  const myChallenges = useMemo(() => {
-    if (!currentUser?.id) return [];
-    const orderWeight = {
-      SCORE_PROPOSED: 0,
-      PENDING: 1,
-      IN_PLAY: 2,
-      SCHEDULED: 3,
-      DISPUTED: 4,
-      FINISHED: 5,
-    };
-    return (challenges || [])
-      .filter((c) => isChallengeVisibleInRetosBoard(c))
+  const myBuckets = useMemo(() => {
+    const hoy = [];
+    const proximos = [];
+    const pasados = [];
+    if (!currentUser?.id) return { HOY: hoy, PROXIMOS: proximos, PASADOS: pasados };
+
+    (challenges || [])
+      .filter((c) => c.status !== 'DECLINED')
       .filter(
         (c) =>
           c.playerAId === currentUser.id ||
           c.playerBId === currentUser.id ||
           c.judgeId === currentUser.id
       )
-      .sort((a, b) => (orderWeight[a.status] ?? 9) - (orderWeight[b.status] ?? 9));
-  }, [challenges, currentUser]);
+      .forEach((c) => {
+        const bucket = classifyChallengeTimeBucket(c, todayPeruIso);
+        if (bucket === 'HOY') hoy.push(c);
+        else if (bucket === 'PROXIMOS') proximos.push(c);
+        else pasados.push(c);
+      });
 
-  const publicBoardChallenges = useMemo(() => {
-    const orderWeight = {
-      IN_PLAY: 0,
-      SCORE_PROPOSED: 1,
-      SCHEDULED: 2,
-      PENDING: 3,
-      FINISHED: 4,
-      DISPUTED: 5,
+    return {
+      HOY: sortTodayChallengesByHour(hoy),
+      PROXIMOS: sortUpcomingChallengesChrono(proximos),
+      PASADOS: sortPastChallengesRecentFirst(pasados),
     };
-    return (challenges || [])
-      .filter((c) => isChallengeVisibleInRetosBoard(c))
-      .filter((c) => {
-        if (boardFilter === 'ALL') return true;
-        if (boardFilter === 'IN_PLAY') {
-          return c.status === 'IN_PLAY' || c.status === 'SCORE_PROPOSED';
+  }, [challenges, currentUser, todayPeruIso]);
+
+  const boardBuckets = useMemo(() => {
+    const hoy = [];
+    const proximos = [];
+    const pasados = [];
+
+    (challenges || [])
+      .filter((c) => c.status !== 'DECLINED')
+      .forEach((c) => {
+        const bucket = classifyChallengeTimeBucket(c, todayPeruIso);
+        if (bucket === 'HOY') hoy.push(c);
+        else if (bucket === 'PROXIMOS') proximos.push(c);
+        else if (c.status === 'FINISHED' || isChallengeVisibleInRetosBoard(c)) {
+          pasados.push(c);
         }
-        return c.status === boardFilter;
-      })
-      .sort((a, b) => (orderWeight[a.status] ?? 9) - (orderWeight[b.status] ?? 9));
-  }, [challenges, boardFilter]);
+      });
+
+    return {
+      HOY: sortTodayChallengesByHour(hoy),
+      PROXIMOS: sortUpcomingChallengesChrono(proximos),
+      PASADOS: sortPastChallengesRecentFirst(pasados),
+    };
+  }, [challenges, todayPeruIso]);
+
+  // Salto inteligente: si hoy no hay partidos, prioriza Próximos sin dejar pantalla vacía
+  useEffect(() => {
+    if (userPickedBoardTabRef.current) return;
+    if (boardBuckets.HOY.length > 0) setBoardTimeTab('HOY');
+    else if (boardBuckets.PROXIMOS.length > 0) setBoardTimeTab('PROXIMOS');
+    else setBoardTimeTab('HOY');
+  }, [boardBuckets.HOY.length, boardBuckets.PROXIMOS.length]);
+
+  useEffect(() => {
+    if (userPickedMyTabRef.current) return;
+    if (myBuckets.HOY.length > 0) setMyTimeTab('HOY');
+    else if (myBuckets.PROXIMOS.length > 0) setMyTimeTab('PROXIMOS');
+    else setMyTimeTab('HOY');
+  }, [myBuckets.HOY.length, myBuckets.PROXIMOS.length]);
+
+  const activeBoardList = useMemo(() => {
+    if (boardTimeTab === 'PASADOS') {
+      return showAllBoardPast ? boardBuckets.PASADOS.slice(0, 30) : boardBuckets.PASADOS.slice(0, 10);
+    }
+    return boardBuckets[boardTimeTab] || [];
+  }, [boardBuckets, boardTimeTab, showAllBoardPast]);
+
+  const activeMyList = useMemo(() => {
+    if (myTimeTab === 'PASADOS') {
+      return showAllMyPast ? myBuckets.PASADOS.slice(0, 30) : myBuckets.PASADOS.slice(0, 10);
+    }
+    return myBuckets[myTimeTab] || [];
+  }, [myBuckets, myTimeTab, showAllMyPast]);
+
+  const boardUpcomingGroups = useMemo(
+    () => (boardTimeTab === 'PROXIMOS' ? groupUpcomingByPeruDay(activeBoardList, todayPeruIso) : []),
+    [boardTimeTab, activeBoardList, todayPeruIso]
+  );
+
+  const myUpcomingGroups = useMemo(
+    () => (myTimeTab === 'PROXIMOS' ? groupUpcomingByPeruDay(activeMyList, todayPeruIso) : []),
+    [myTimeTab, activeMyList, todayPeruIso]
+  );
+
+  const myChallenges = useMemo(
+    () => [...myBuckets.HOY, ...myBuckets.PROXIMOS, ...myBuckets.PASADOS],
+    [myBuckets]
+  );
 
   const availableRivals = useMemo(() => {
     const myPoints = Number(currentUser?.points) || 1500;
@@ -426,6 +610,25 @@ export default function RetosView({
   const handleSubmitNewChallenge = (e) => {
     e.preventDefault();
     if (!currentUser || !challengeTarget) return;
+
+    if (!isAdmin) {
+      const activeOutgoingPending = (challenges || []).filter(
+        (c) =>
+          c.status === 'PENDING' &&
+          c.playerAId === currentUser.id &&
+          !isPendingChallengeExpired(c)
+      );
+      if (activeOutgoingPending.length >= MAX_ACTIVE_OUTGOING_PENDING) {
+        triggerHaptic('warning');
+        if (onNotify) {
+          onNotify(
+            `Ya tienes ${MAX_ACTIVE_OUTGOING_PENDING} desafíos pendientes sin respuesta. Espera a que respondan o cancela uno antes de enviar otro.`,
+            'warning'
+          );
+        }
+        return;
+      }
+    }
 
     const isCustom = formClubId === 'custom';
     const selectedClub = clubs.find((c) => c.id === formClubId);
@@ -907,8 +1110,8 @@ export default function RetosView({
   );
 
   const activeMyChallengesCount = useMemo(
-    () => myChallenges.filter((c) => c.status !== 'FINISHED').length,
-    [myChallenges]
+    () => myBuckets.HOY.length + myBuckets.PROXIMOS.length,
+    [myBuckets.HOY.length, myBuckets.PROXIMOS.length]
   );
 
   return (
@@ -1086,27 +1289,30 @@ export default function RetosView({
         </button>
       </div>
 
-      {/* 4A. CARTELERA PÚBLICA + BANNER ESTÁTICO EXCLUSIVO NIVEL 2 */}
+      {/* 4A. CARTELERA PÚBLICA ORDENADA POR HORARIO (HOY | PRÓXIMOS | PASADOS) */}
       {subTab === 'cartelera' && (
         <div key="panel-cartelera" className="tt-retos-panel tt-rt-panel-in">
-          <div className="tt-filter-pills-row">
+          <div className="tt-time-seg-bar" role="tablist" aria-label="Filtrar cartelera por fecha">
             {[
-              { id: 'ALL', label: 'Todos' },
-              { id: 'IN_PLAY', label: 'En juego' },
-              { id: 'SCHEDULED', label: 'Programados' },
-              { id: 'FINISHED', label: 'Resultados (72h)' },
-            ].map((f) => (
+              { id: 'HOY', label: 'Hoy', count: boardBuckets.HOY.length, hasLive: liveChallenges.length > 0 },
+              { id: 'PROXIMOS', label: 'Próximos', count: boardBuckets.PROXIMOS.length, hasLive: false },
+              { id: 'PASADOS', label: 'Pasados', count: boardBuckets.PASADOS.length, hasLive: false },
+            ].map((t) => (
               <button
-                key={f.id}
+                key={t.id}
                 type="button"
-                className={`tt-rt-3d-chip ${boardFilter === f.id ? 'is-active' : ''}`}
+                role="tab"
+                aria-selected={boardTimeTab === t.id}
+                className={`tt-time-seg-btn ${boardTimeTab === t.id ? 'is-active' : ''}`}
                 onClick={() => {
                   triggerHaptic('light');
-                  setBoardFilter(f.id);
+                  userPickedBoardTabRef.current = true;
+                  setBoardTimeTab(t.id);
                 }}
               >
-                {f.id === 'IN_PLAY' && <span className="tt-chip-live-dot" aria-hidden="true" />}
-                <span>{f.label}</span>
+                {t.hasLive && <span className="tt-chip-live-dot" aria-hidden="true" />}
+                <span>{t.label}</span>
+                <span className="tt-time-seg-count">{t.count}</span>
               </button>
             ))}
           </div>
@@ -1118,49 +1324,133 @@ export default function RetosView({
             onTrackClick={onTrackSponsorClick}
           />
 
-          {publicBoardChallenges.length === 0 ? (
+          {activeBoardList.length === 0 ? (
             <EmptyStateCard
               theme={theme}
-              title="La cancha está esperando"
-              description="Todavía no hay duelos publicados en este filtro. Sé el primero en abrir la jornada."
-              actionLabel="Lanzar un Reto"
-              onAction={() => setSubTab('lanzar')}
+              title={
+                boardTimeTab === 'HOY'
+                  ? 'Sin partidos para hoy'
+                  : boardTimeTab === 'PROXIMOS'
+                  ? 'Sin partidos próximos agendados'
+                  : 'Aún no hay partidos pasados'
+              }
+              description={
+                boardTimeTab === 'HOY' && boardBuckets.PROXIMOS.length > 0
+                  ? `Hay ${boardBuckets.PROXIMOS.length} partido(s) pactados para los próximos días.`
+                  : 'Sé el primero en abrir la jornada lanzando un reto oficial.'
+              }
+              actionLabel={
+                boardTimeTab === 'HOY' && boardBuckets.PROXIMOS.length > 0
+                  ? 'Ver Próximos'
+                  : 'Lanzar un Reto'
+              }
+              onAction={() => {
+                if (boardTimeTab === 'HOY' && boardBuckets.PROXIMOS.length > 0) {
+                  userPickedBoardTabRef.current = true;
+                  setBoardTimeTab('PROXIMOS');
+                } else {
+                  setSubTab('lanzar');
+                }
+              }}
             />
-          ) : (
-            <div className="tt-matches-grid">
-              {publicBoardChallenges.map((ch) => (
-                <MatchPosterCard
-                  key={ch.id}
-                  challenge={ch}
-                  playerA={playersMap[ch.playerAId]}
-                  playerB={playersMap[ch.playerBId]}
-                  judgePlayer={ch.judgeId ? playersMap[ch.judgeId] : null}
-                  clubs={clubs}
-                  allPlayers={players}
-                  currentUser={currentUser}
-                  isAdmin={isAdmin}
-                  onOpenScoreModal={openScoreModal}
-                  onAcceptChallenge={handleAcceptChallenge}
-                  onDeclineChallenge={handleDeclineChallenge}
-                  onOpenReschedule={(item) => {
-                    setReschedDate(getTodayDateInputValue(2));
-                    setReschedTime('19:00');
-                    setRescheduleTarget(item);
-                  }}
-                  onRespondReschedule={handleRespondReschedule}
-                  onOpenAssignJudge={(item) => setAssignJudgeTarget(item)}
-                  onConfirmProposedScore={onConfirmProposedScore}
-                  onDisputeProposedScore={onDisputeProposedScore}
-                  onOpenPlayerProfile={onOpenPlayerProfile}
-                  onOpenStories={onOpenStoriesWithMatch}
-                />
+          ) : boardTimeTab === 'PROXIMOS' ? (
+            <div className="tt-day-groups-stack">
+              {boardUpcomingGroups.map((grp) => (
+                <div key={grp.dateIso} className="tt-day-group">
+                  <div className="tt-day-group-head">
+                    <span>{grp.label}</span>
+                    <small>{grp.items.length} {grp.items.length === 1 ? 'duelo' : 'duelos'}</small>
+                  </div>
+                  <div className="tt-matches-grid">
+                    {grp.items.map((ch) => (
+                      <MatchPosterCard
+                        key={ch.id}
+                        challenge={ch}
+                        playerA={playersMap[ch.playerAId]}
+                        playerB={playersMap[ch.playerBId]}
+                        judgePlayer={ch.judgeId ? playersMap[ch.judgeId] : null}
+                        clubs={clubs}
+                        allPlayers={players}
+                        currentUser={currentUser}
+                        isAdmin={isAdmin}
+                        onOpenScoreModal={openScoreModal}
+                        onAcceptChallenge={handleAcceptChallenge}
+                        onDeclineChallenge={handleDeclineChallenge}
+                        onOpenReschedule={(item) => {
+                          setReschedDate(getTodayDateInputValue(2));
+                          setReschedTime('19:00');
+                          setRescheduleTarget(item);
+                        }}
+                        onRespondReschedule={handleRespondReschedule}
+                        onOpenAssignJudge={(item) => setAssignJudgeTarget(item)}
+                        onConfirmProposedScore={onConfirmProposedScore}
+                        onDisputeProposedScore={onDisputeProposedScore}
+                        onOpenPlayerProfile={onOpenPlayerProfile}
+                        onOpenStories={onOpenStoriesWithMatch}
+                      />
+                    ))}
+                  </div>
+                </div>
               ))}
             </div>
+          ) : (
+            <>
+              <div className="tt-day-group-head">
+                <span>
+                  {boardTimeTab === 'HOY'
+                    ? 'Jornada de Hoy · Ordenados por horario'
+                    : 'Resultados y encuentros anteriores'}
+                </span>
+                <small>{activeBoardList.length}</small>
+              </div>
+              <div className="tt-matches-grid">
+                {activeBoardList.map((ch) => (
+                  <MatchPosterCard
+                    key={ch.id}
+                    challenge={ch}
+                    playerA={playersMap[ch.playerAId]}
+                    playerB={playersMap[ch.playerBId]}
+                    judgePlayer={ch.judgeId ? playersMap[ch.judgeId] : null}
+                    clubs={clubs}
+                    allPlayers={players}
+                    currentUser={currentUser}
+                    isAdmin={isAdmin}
+                    onOpenScoreModal={openScoreModal}
+                    onAcceptChallenge={handleAcceptChallenge}
+                    onDeclineChallenge={handleDeclineChallenge}
+                    onOpenReschedule={(item) => {
+                      setReschedDate(getTodayDateInputValue(2));
+                      setReschedTime('19:00');
+                      setRescheduleTarget(item);
+                    }}
+                    onRespondReschedule={handleRespondReschedule}
+                    onOpenAssignJudge={(item) => setAssignJudgeTarget(item)}
+                    onConfirmProposedScore={onConfirmProposedScore}
+                    onDisputeProposedScore={onDisputeProposedScore}
+                    onOpenPlayerProfile={onOpenPlayerProfile}
+                    onOpenStories={onOpenStoriesWithMatch}
+                  />
+                ))}
+              </div>
+              {boardTimeTab === 'PASADOS' && boardBuckets.PASADOS.length > 10 && !showAllBoardPast && (
+                <button
+                  type="button"
+                  className="tt-btn tt-btn-ghost tt-btn-sm"
+                  style={{ width: '100%' }}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setShowAllBoardPast(true);
+                  }}
+                >
+                  Ver más pasados ({Math.min(30, boardBuckets.PASADOS.length) - 10} más)
+                </button>
+              )}
+            </>
           )}
         </div>
       )}
 
-      {/* 4B. TUS DESAFÍOS */}
+      {/* 4B. TUS DESAFÍOS ORDENADOS POR HORARIO (HOY | PRÓXIMOS | PASADOS) */}
       {subTab === 'mis-retos' && (
         <div key="panel-mis-retos" className="tt-retos-panel tt-rt-panel-in">
           {!currentUser ? (
@@ -1177,44 +1467,162 @@ export default function RetosView({
               title="Cuenta en Modo Solo Padre / Tutor"
               description="Entra a la pestaña Perfil y toca «Entrar como...» en la ficha de tu hijo/a para ver y confirmar sus partidos."
             />
-          ) : myChallenges.length === 0 ? (
-            <EmptyStateCard
-              theme={theme}
-              title="Aún no tienes duelos pactados"
-              description="Elige un rival de tu categoría en Lanzar Reto, acuerda sede y suma puntos oficiales."
-              actionLabel="Lanzar mi Primer Reto"
-              onAction={() => setSubTab('lanzar')}
-            />
           ) : (
-            <div className="tt-matches-grid">
-              {myChallenges.map((ch) => (
-                <MatchPosterCard
-                  key={ch.id}
-                  challenge={ch}
-                  playerA={playersMap[ch.playerAId]}
-                  playerB={playersMap[ch.playerBId]}
-                  judgePlayer={ch.judgeId ? playersMap[ch.judgeId] : null}
-                  clubs={clubs}
-                  allPlayers={players}
-                  currentUser={currentUser}
-                  isAdmin={isAdmin}
-                  onOpenScoreModal={openScoreModal}
-                  onAcceptChallenge={handleAcceptChallenge}
-                  onDeclineChallenge={handleDeclineChallenge}
-                  onOpenReschedule={(item) => {
-                    setReschedDate(getTodayDateInputValue(2));
-                    setReschedTime('19:00');
-                    setRescheduleTarget(item);
+            <>
+              <div className="tt-time-seg-bar" role="tablist" aria-label="Filtrar tus desafíos por fecha">
+                {[
+                  {
+                    id: 'HOY',
+                    label: 'Hoy',
+                    count: myBuckets.HOY.length,
+                    hasLive: myBuckets.HOY.some((c) => c.status === 'IN_PLAY' || c.status === 'SCORE_PROPOSED'),
+                  },
+                  { id: 'PROXIMOS', label: 'Próximos', count: myBuckets.PROXIMOS.length, hasLive: false },
+                  { id: 'PASADOS', label: 'Pasados', count: myBuckets.PASADOS.length, hasLive: false },
+                ].map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={myTimeTab === t.id}
+                    className={`tt-time-seg-btn ${myTimeTab === t.id ? 'is-active' : ''}`}
+                    onClick={() => {
+                      triggerHaptic('light');
+                      userPickedMyTabRef.current = true;
+                      setMyTimeTab(t.id);
+                    }}
+                  >
+                    {t.hasLive && <span className="tt-chip-live-dot" aria-hidden="true" />}
+                    <span>{t.label}</span>
+                    <span className="tt-time-seg-count">{t.count}</span>
+                  </button>
+                ))}
+              </div>
+
+              {activeMyList.length === 0 ? (
+                <EmptyStateCard
+                  theme={theme}
+                  title={
+                    myTimeTab === 'HOY'
+                      ? 'No tienes partidos hoy'
+                      : myTimeTab === 'PROXIMOS'
+                      ? 'Sin partidos próximos pactados'
+                      : 'Aún no tienes historial de partidos'
+                  }
+                  description={
+                    myTimeTab === 'HOY' && myBuckets.PROXIMOS.length > 0
+                      ? `Tienes ${myBuckets.PROXIMOS.length} partido(s) confirmados o pendientes en Próximos.`
+                      : 'Elige un rival de tu categoría en Lanzar Reto, acuerda sede y suma puntos oficiales.'
+                  }
+                  actionLabel={
+                    myTimeTab === 'HOY' && myBuckets.PROXIMOS.length > 0
+                      ? 'Ver mis Próximos'
+                      : 'Lanzar un Reto'
+                  }
+                  onAction={() => {
+                    if (myTimeTab === 'HOY' && myBuckets.PROXIMOS.length > 0) {
+                      userPickedMyTabRef.current = true;
+                      setMyTimeTab('PROXIMOS');
+                    } else {
+                      setSubTab('lanzar');
+                    }
                   }}
-                  onRespondReschedule={handleRespondReschedule}
-                  onOpenAssignJudge={(item) => setAssignJudgeTarget(item)}
-                  onConfirmProposedScore={onConfirmProposedScore}
-                  onDisputeProposedScore={onDisputeProposedScore}
-                  onOpenPlayerProfile={onOpenPlayerProfile}
-                  onOpenStories={onOpenStoriesWithMatch}
                 />
-              ))}
-            </div>
+              ) : myTimeTab === 'PROXIMOS' ? (
+                <div className="tt-day-groups-stack">
+                  {myUpcomingGroups.map((grp) => (
+                    <div key={grp.dateIso} className="tt-day-group">
+                      <div className="tt-day-group-head">
+                        <span>{grp.label}</span>
+                        <small>{grp.items.length} {grp.items.length === 1 ? 'duelo' : 'duelos'}</small>
+                      </div>
+                      <div className="tt-matches-grid">
+                        {grp.items.map((ch) => (
+                          <MatchPosterCard
+                            key={ch.id}
+                            challenge={ch}
+                            playerA={playersMap[ch.playerAId]}
+                            playerB={playersMap[ch.playerBId]}
+                            judgePlayer={ch.judgeId ? playersMap[ch.judgeId] : null}
+                            clubs={clubs}
+                            allPlayers={players}
+                            currentUser={currentUser}
+                            isAdmin={isAdmin}
+                            onOpenScoreModal={openScoreModal}
+                            onAcceptChallenge={handleAcceptChallenge}
+                            onDeclineChallenge={handleDeclineChallenge}
+                            onOpenReschedule={(item) => {
+                              setReschedDate(getTodayDateInputValue(2));
+                              setReschedTime('19:00');
+                              setRescheduleTarget(item);
+                            }}
+                            onRespondReschedule={handleRespondReschedule}
+                            onOpenAssignJudge={(item) => setAssignJudgeTarget(item)}
+                            onConfirmProposedScore={onConfirmProposedScore}
+                            onDisputeProposedScore={onDisputeProposedScore}
+                            onOpenPlayerProfile={onOpenPlayerProfile}
+                            onOpenStories={onOpenStoriesWithMatch}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <>
+                  <div className="tt-day-group-head">
+                    <span>
+                      {myTimeTab === 'HOY'
+                        ? 'Tus partidos de Hoy · Por horario'
+                        : 'Tus partidos pasados y resultados'}
+                    </span>
+                    <small>{activeMyList.length}</small>
+                  </div>
+                  <div className="tt-matches-grid">
+                    {activeMyList.map((ch) => (
+                      <MatchPosterCard
+                        key={ch.id}
+                        challenge={ch}
+                        playerA={playersMap[ch.playerAId]}
+                        playerB={playersMap[ch.playerBId]}
+                        judgePlayer={ch.judgeId ? playersMap[ch.judgeId] : null}
+                        clubs={clubs}
+                        allPlayers={players}
+                        currentUser={currentUser}
+                        isAdmin={isAdmin}
+                        onOpenScoreModal={openScoreModal}
+                        onAcceptChallenge={handleAcceptChallenge}
+                        onDeclineChallenge={handleDeclineChallenge}
+                        onOpenReschedule={(item) => {
+                          setReschedDate(getTodayDateInputValue(2));
+                          setReschedTime('19:00');
+                          setRescheduleTarget(item);
+                        }}
+                        onRespondReschedule={handleRespondReschedule}
+                        onOpenAssignJudge={(item) => setAssignJudgeTarget(item)}
+                        onConfirmProposedScore={onConfirmProposedScore}
+                        onDisputeProposedScore={onDisputeProposedScore}
+                        onOpenPlayerProfile={onOpenPlayerProfile}
+                        onOpenStories={onOpenStoriesWithMatch}
+                      />
+                    ))}
+                  </div>
+                  {myTimeTab === 'PASADOS' && myBuckets.PASADOS.length > 10 && !showAllMyPast && (
+                    <button
+                      type="button"
+                      className="tt-btn tt-btn-ghost tt-btn-sm"
+                      style={{ width: '100%' }}
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setShowAllMyPast(true);
+                      }}
+                    >
+                      Ver más pasados ({Math.min(30, myBuckets.PASADOS.length) - 10} más)
+                    </button>
+                  )}
+                </>
+              )}
+            </>
           )}
         </div>
       )}
@@ -4264,6 +4672,111 @@ export default function RetosView({
           background: rgba(0, 220, 125, 0.14);
           border: 1.5px solid rgba(0, 220, 125, 0.45);
         }
+
+        /* FILTRO CRONOLÓGICO HOY | PRÓXIMOS | PASADOS + SEPARADORES POR DÍA */
+        .tt-time-seg-bar {
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 6px;
+          padding: 5px;
+          border-radius: 16px;
+          background: rgba(13, 2, 25, 0.72);
+          border: 1px solid rgba(255, 255, 255, 0.14);
+          box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.42);
+        }
+        .tt-retos-view.is-light .tt-time-seg-bar {
+          background: #EAE4F5;
+          border-color: rgba(30, 7, 52, 0.14);
+          box-shadow: inset 0 2px 5px rgba(30, 7, 52, 0.1);
+        }
+        .tt-time-seg-btn {
+          min-height: 37px;
+          padding: 0 8px;
+          border-radius: 11px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 5px;
+          font-size: 0.74rem;
+          font-weight: 800;
+          color: rgba(250, 249, 245, 0.8);
+          background: transparent;
+          cursor: pointer;
+          transition: transform 110ms ease, background 150ms ease, color 150ms ease;
+        }
+        .tt-time-seg-btn:active {
+          transform: scale(0.96);
+        }
+        .tt-time-seg-btn.is-active {
+          background: linear-gradient(180deg, #22F397 0%, #00B866 100%);
+          color: #0D0219;
+          font-weight: 900;
+          box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.65),
+            0 3px 0 #007540,
+            0 6px 14px rgba(0, 220, 125, 0.28);
+        }
+        .tt-retos-view.is-light .tt-time-seg-btn {
+          color: #3C2459;
+        }
+        .tt-retos-view.is-light .tt-time-seg-btn.is-active {
+          background: linear-gradient(180deg, #35115C 0%, #1E0734 100%);
+          color: #00E582;
+          box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.24),
+            0 3px 0 #0D0218;
+        }
+        .tt-time-seg-count {
+          min-width: 18px;
+          height: 18px;
+          padding: 0 5px;
+          border-radius: 999px;
+          background: rgba(255, 255, 255, 0.14);
+          font-size: 0.63rem;
+          font-weight: 900;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+        }
+        .tt-retos-view.is-light .tt-time-seg-count {
+          background: rgba(30, 7, 52, 0.11);
+        }
+        .tt-retos-view.is-dark .tt-time-seg-btn.is-active .tt-time-seg-count {
+          background: rgba(13, 2, 25, 0.22);
+          color: #0D0219;
+        }
+        .tt-retos-view.is-light .tt-time-seg-btn.is-active .tt-time-seg-count {
+          background: rgba(0, 229, 130, 0.22);
+          color: #00E582;
+        }
+        .tt-day-groups-stack {
+          display: flex;
+          flex-direction: column;
+          gap: 15px;
+        }
+        .tt-day-group {
+          display: flex;
+          flex-direction: column;
+          gap: 9px;
+        }
+        .tt-day-group-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          padding: 4px 2px;
+          border-bottom: 1px solid var(--tt-border);
+          font-size: 0.72rem;
+          font-weight: 900;
+          letter-spacing: 0.04em;
+          text-transform: uppercase;
+          color: var(--tt-emerald-text);
+        }
+        .tt-day-group-head small {
+          color: var(--tt-text-muted);
+          font-weight: 800;
+        }
+
         .tt-rule-callout.is-warn {
           background: rgba(229, 193, 108, 0.16);
           border: 1.5px solid rgba(229, 193, 108, 0.48);
