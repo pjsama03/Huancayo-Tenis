@@ -1027,11 +1027,18 @@ export default function App() {
     if (!cloudSynced) return undefined;
 
     const sweepExpiredMatches = () => {
-      const expired = (challengesRef.current || []).filter(
-        (c) =>
-          (c.status === 'SCHEDULED' || c.status === 'IN_PLAY') &&
-          Engine.isChallengeExpiredWithoutResult(c)
-      );
+      const nowMs = Date.now();
+      const expired = (challengesRef.current || []).filter((c) => {
+        if (c.status === 'SCHEDULED' || c.status === 'IN_PLAY') {
+          return Engine.isChallengeExpiredWithoutResult(c);
+        }
+        if (c.status === 'PENDING') {
+          const raw = c.scheduledIso || c.scheduledAt;
+          const schedMs = raw ? new Date(raw).getTime() : 0;
+          return schedMs > 0 && !Number.isNaN(schedMs) && nowMs > schedMs;
+        }
+        return false;
+      });
       if (!expired.length) return;
 
       setChallenges((prev) =>
@@ -1096,7 +1103,13 @@ export default function App() {
 
   const incomingPendingChallenges = useMemo(() => {
     if (!currentUser?.id) return [];
-    return challenges.filter((c) => c.status === 'PENDING' && c.playerBId === currentUser.id);
+    const nowMs = Date.now();
+    return challenges.filter((c) => {
+      if (c.status !== 'PENDING' || c.playerBId !== currentUser.id) return false;
+      const raw = c.scheduledIso || c.scheduledAt;
+      const schedMs = raw ? new Date(raw).getTime() : 0;
+      return !(schedMs > 0 && !Number.isNaN(schedMs) && nowMs > schedMs);
+    });
   }, [challenges, currentUser?.id]);
 
   // Paso 8F: soporta tanto confirmación rival clásica como DOBLE confirmación cuando cerró un Árbitro
