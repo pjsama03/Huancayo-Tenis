@@ -1255,29 +1255,34 @@ export default function TorneosView({
       {activeTab === 'torneos' && (
         <div key="tn-list" className="tt-tn-stack tt-tn-panel-reveal">
           {isAdmin && (
-            <div className="tt-tn-admin-bar">
-              <button
-                type="button"
-                className="tt-btn tt-btn-primary tt-btn-sm"
-                style={{ flex: 1.2 }}
-                onClick={() => {
-                  triggerHaptic('medium');
-                  setPublishOfficialOpen(true);
-                }}
-              >
-                + Publicar Campeonato Oficial
-              </button>
-              <button
-                type="button"
-                className="tt-btn tt-btn-secondary tt-btn-sm"
-                style={{ flex: 1 }}
-                onClick={() => {
-                  triggerHaptic('light');
-                  setEventEditorOpen(true);
-                }}
-              >
-                {eventAnnouncement?.active ? '● Pop-up Activo' : 'Pop-up Evento'}
-              </button>
+            <div className="tt-tn-admin-box">
+              <span className="tt-tn-admin-kicker">
+                SOLO ADMIN · LOS JUGADORES NO VEN ESTOS BOTONES
+              </span>
+              <div className="tt-tn-admin-bar">
+                <button
+                  type="button"
+                  className="tt-btn tt-btn-primary tt-btn-sm"
+                  style={{ flex: 1.2 }}
+                  onClick={() => {
+                    triggerHaptic('medium');
+                    setPublishOfficialOpen(true);
+                  }}
+                >
+                  + Publicar Campeonato Oficial
+                </button>
+                <button
+                  type="button"
+                  className="tt-btn tt-btn-secondary tt-btn-sm"
+                  style={{ flex: 1 }}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setEventEditorOpen(true);
+                  }}
+                >
+                  {eventAnnouncement?.active ? '● Pop-up Activo' : 'Pop-up Evento'}
+                </button>
+              </div>
             </div>
           )}
 
@@ -3380,6 +3385,31 @@ export default function TorneosView({
           border-radius: 13px;
           overflow: hidden;
           border: 1px solid var(--tt-border);
+        }
+
+
+        .tt-tn-admin-box {
+          padding: 9px 10px 10px;
+          border-radius: 17px;
+          background: rgba(245, 158, 11, 0.1);
+          border: 1.5px dashed rgba(245, 158, 11, 0.58);
+          display: flex;
+          flex-direction: column;
+          gap: 7px;
+        }
+        .tt-torneos-view.is-light .tt-tn-admin-box {
+          background: #FFFBEB;
+          border-color: #D97706;
+        }
+        .tt-tn-admin-kicker {
+          display: block;
+          font-size: 0.58rem;
+          font-weight: 900;
+          letter-spacing: 0.08em;
+          color: #FCD34D;
+        }
+        .tt-torneos-view.is-light .tt-tn-admin-kicker {
+          color: #92400E;
         }
 
         html[data-tier='lite'] .tt-flip-card, html[data-tier='lite'] .tt-tcard, html[data-tier='lite'] .tt-hof-card { animation: none !important; }
