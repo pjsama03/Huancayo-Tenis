@@ -60,6 +60,10 @@ import {
   readCachedSponsorsConfig,
   writeCachedSponsorsConfig,
 } from './components/SponsorPlacements';
+import {
+  EventAnnouncementModal,
+  normalizeEventAnnouncement,
+} from './components/EventAnnouncementModal';
 import SplashScreen from './components/SplashScreen';
 import HeaderAndDrawer from './components/HeaderAndDrawer';
 import BottomDock from './components/BottomDock';
@@ -188,6 +192,17 @@ function hasRecoveryFlagInUrl() {
   const hash = String(window.location.hash || '').toLowerCase();
   const search = String(window.location.search || '').toLowerCase();
   return hash.includes('type=recovery') || search.includes('type=recovery');
+}
+
+function readPrivateRoomCodeFromUrl() {
+  if (typeof window === 'undefined') return '';
+  try {
+    const params = new URLSearchParams(window.location.search || '');
+    const code = params.get('sala') || params.get('room') || '';
+    return String(code).trim().toUpperCase();
+  } catch {
+    return '';
+  }
 }
 
 function readAuthErrorFromUrl() {
@@ -494,8 +509,16 @@ export default function App() {
       return false;
     }
   });
-  const [activeTab, setActiveTab] = useState(APP_RUNTIME_CONFIG.defaultTab);
-  const [torneosInitialSubTab, setTorneosInitialSubTab] = useState('gira');
+  const [activeTab, setActiveTab] = useState(() =>
+    readPrivateRoomCodeFromUrl() ? 'torneos' : APP_RUNTIME_CONFIG.defaultTab
+  );
+  const [torneosInitialSubTab, setTorneosInitialSubTab] = useState(() =>
+    readPrivateRoomCodeFromUrl() ? 'privadas' : 'gira'
+  );
+  const [deepLinkTournamentId, setDeepLinkTournamentId] = useState(null);
+  const [deepLinkPrivateCode, setDeepLinkPrivateCode] = useState(() => readPrivateRoomCodeFromUrl());
+  const [previewEventAnnouncement, setPreviewEventAnnouncement] = useState(null);
+  const [eventAnnouncementOpen, setEventAnnouncementOpen] = useState(false);
   const [quickChallengeRival, setQuickChallengeRival] = useState(null);
   const [pendingRankReveal, setPendingRankReveal] = useState(null);
   const activeRevealChallengeIdRef = useRef(null);
@@ -2201,6 +2224,52 @@ export default function App() {
     [tournaments]
   );
 
+  const handleSaveTournament = useCallback(async (updatedTournament) => {
+    if (!updatedTournament?.id) return;
+    setTournaments((prev) => mergeListById(prev, updatedTournament, true));
+    try {
+      await upsertCloudTournament(updatedTournament);
+    } catch (err) {
+      console.error('[TOTAL TENIS] Error guardando torneo/sala:', err);
+    }
+  }, []);
+
+  const handleSaveEventAnnouncement = useCallback(async (nextAnnouncement) => {
+    const cleanAnn = normalizeEventAnnouncement(nextAnnouncement);
+    const baseSp = normalizeSponsorsConfig(sponsorsConfigRef.current);
+    const nextCfg = { ...baseSp, eventAnnouncement: cleanAnn };
+    setSponsorsConfig(nextCfg);
+    writeCachedSponsorsConfig(nextCfg);
+    try {
+      await saveCloudSetting('sponsors_config', nextCfg);
+    } catch (err) {
+      console.error('[TOTAL TENIS] Error guardando anuncio de evento:', err);
+    }
+  }, []);
+
+  const handleEventAnnouncementAction = useCallback(
+    (ann) => {
+      if (!ann) return;
+      if (ann.actionType === 'tournament') {
+        setTorneosInitialSubTab('gira');
+        if (ann.tournamentId) setDeepLinkTournamentId(ann.tournamentId);
+        setActiveTab('torneos');
+        scrollMainToTop();
+      } else if (ann.actionType === 'master') {
+        handleOpenTournamentsAt('master');
+      } else if (ann.actionType === 'shop') {
+        setProShopModal({ open: true, mode: 'shop' });
+      } else if (ann.actionType === 'sedes') {
+        handleSelectTab('sedes');
+      } else if (ann.actionType === 'retos') {
+        handleSelectTab('retos');
+      } else if (ann.actionType === 'url' && ann.targetUrl) {
+        window.open(ann.targetUrl, '_blank', 'noopener,noreferrer');
+      }
+    },
+    [handleOpenTournamentsAt, handleSelectTab, scrollMainToTop]
+  );
+
   const handleReportClubWeather = useCallback(
     async ({ clubId, conditionKey }) => {
       if (!requireAuth('reportar el estado de una sede')) return;
@@ -2575,13 +2644,27 @@ export default function App() {
                 initialSubTab={torneosInitialSubTab}
                 theme={theme}
                 sunlightMode={sunlightMode}
+                eventAnnouncement={sponsorsConfig?.eventAnnouncement || null}
+                deepLinkTournamentId={deepLinkTournamentId}
+                deepLinkPrivateCode={deepLinkPrivateCode}
+                onConsumeTournamentDeepLink={() => {
+                  setDeepLinkTournamentId(null);
+                  setDeepLinkPrivateCode('');
+                  if (typeof window !== 'undefined' && window.location.search.includes('sala=')) {
+                    window.history.replaceState(null, '', window.location.pathname);
+                  }
+                }}
                 onRequestTournamentInscription={handleRequestTournamentInscription}
                 onAdminApproveInscription={handleAdminApproveTournamentPayment}
                 onAdminUpdateBracketResult={handleAdminUpdateBracketResult}
+                onSaveTournament={handleSaveTournament}
+                onSaveEventAnnouncement={handleSaveEventAnnouncement}
+                onPreviewEventAnnouncement={(draft) => setPreviewEventAnnouncement(draft)}
                 onOpenPlayerProfile={(p) => setInspectPlayerId(p.id)}
                 onOpenHeadToHead={(rival) =>
                   setH2hModal({ open: true, playerA: currentUser, playerB: rival })
                 }
+                onOpenStoriesWithMatch={(payload) => setStoriesModal({ open: true, payload })}
                 onOpenAuth={openAuthSheet}
                 onNotify={showToast}
               />
@@ -3476,12 +3559,34 @@ export default function App() {
         onNotify={showToast}
       />
 
+      {/* POP-UP GIGANTE DE CAMPEONATO / EVENTO IMPORTANTE (ESTILO CLASH ROYALE · TODOS LO VEN) */}
+      <EventAnnouncementModal
+        announcement={sponsorsConfig?.eventAnnouncement || null}
+        previewAnnouncement={previewEventAnnouncement}
+        isSuppressed={Boolean(
+          showSplash ||
+            authModal.open ||
+            passwordRecoveryOpen ||
+            adminModalOpen ||
+            partnerModalOpen ||
+            popupChallenge ||
+            scoreConfirmChallenge ||
+            disputeModalTarget ||
+            tutorialOpen ||
+            supportModalOpen
+        )}
+        onClosePreview={() => setPreviewEventAnnouncement(null)}
+        onNavigateAction={handleEventAnnouncementAction}
+        onVisibilityChange={setEventAnnouncementOpen}
+      />
+
       {/* PATROCINADOR NIVEL 3: INTERSTICIAL PANTALLA COMPLETA (SOCIOS VIP EXENTOS) */}
       <SponsorInterstitialModal
         sponsorsConfig={sponsorsConfig}
         isVip={Boolean(currentUser?.isVip)}
         isSuppressed={Boolean(
           showSplash ||
+            eventAnnouncementOpen ||
             authModal.open ||
             passwordRecoveryOpen ||
             adminModalOpen ||
