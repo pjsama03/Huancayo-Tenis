@@ -2582,6 +2582,58 @@ export default function App() {
         onOpenShop={() => setProShopModal({ open: true, mode: 'shop' })}
       />
 
+      {/* 3B. INDICADOR PERSISTENTE DE VISTA (MODO ADMIN vs VISTA JUGADOR) */}
+      {hasAdminAuthority && (
+        <div className="tt-admin-mode-shell" role="status" aria-live="polite">
+          <div className={`tt-admin-mode-bar ${sandboxEmulating ? 'is-player-view' : 'is-admin-view'}`}>
+            <div className="tt-amb-left">
+              <span className="tt-amb-dot" aria-hidden="true" />
+              <span className="tt-amb-txt">
+                {sandboxEmulating ? (
+                  <>
+                    <b>VISTA JUGADOR</b> · {currentUser ? currentUser.name.split(' ')[0] : 'Visitante'}
+                  </>
+                ) : (
+                  <>
+                    <b>MODO ADMIN</b> · Solo tú ves controles
+                  </>
+                )}
+              </span>
+            </div>
+
+            <div className="tt-amb-actions">
+              <button
+                type="button"
+                className="tt-amb-btn is-toggle"
+                onClick={() => {
+                  triggerHaptic('medium');
+                  const nextEmul = !sandboxEmulating;
+                  setSandboxEmulating(nextEmul);
+                  showToast(
+                    nextEmul
+                      ? 'Vista Jugador activada: ahora ves exactamente lo mismo que un jugador normal.'
+                      : 'Modo Admin restaurado: controles de administrador visibles.',
+                    'info'
+                  );
+                }}
+              >
+                {sandboxEmulating ? 'Volver Admin' : 'Ver Jugador'}
+              </button>
+              <button
+                type="button"
+                className="tt-amb-btn is-suite"
+                onClick={() => {
+                  triggerHaptic('light');
+                  setAdminModalOpen(true);
+                }}
+              >
+                Suite
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 4. CONTENEDOR CENTRAL SCROLLABLE */}
       <main ref={scrollContainerRef} className="tt-main-scroll">
         <div className="tt-main-inner">
@@ -3618,7 +3670,7 @@ export default function App() {
       )}
 
 
-      {sandboxEmulating && hasAdminAuthority && currentUser && (
+      {false && sandboxEmulating && hasAdminAuthority && currentUser && (
         <div className="tt-sandbox-emul-pill" role="status">
           <span className="tt-sandbox-dot" aria-hidden="true" />
           <span className="tt-sandbox-txt">
@@ -3919,6 +3971,126 @@ export default function App() {
             box-shadow 220ms ease,
             border-color 200ms ease;
         }
+
+        /* INDICADOR PERSISTENTE MODO ADMIN / VISTA JUGADOR (EN FLUJO REAL) */
+        .tt-admin-mode-shell {
+          flex-shrink: 0;
+          padding: 0 10px 6px;
+          display: flex;
+          justify-content: center;
+          z-index: 21;
+        }
+        .tt-admin-mode-bar {
+          width: 100%;
+          max-width: var(--tt-container-max, 760px);
+          min-height: 32px;
+          padding: 4px 8px 4px 11px;
+          border-radius: 12px;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          font-size: 0.69rem;
+          font-weight: 700;
+          box-sizing: border-box;
+        }
+        .tt-admin-mode-bar.is-admin-view {
+          background: linear-gradient(90deg, rgba(245, 158, 11, 0.22) 0%, rgba(30, 7, 52, 0.94) 100%);
+          border: 1px solid rgba(245, 158, 11, 0.65);
+          color: #FEF3C7;
+          box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+        }
+        .tt-app-viewport.is-light .tt-admin-mode-bar.is-admin-view {
+          background: linear-gradient(90deg, #FEF3C7 0%, #FFFBEB 100%);
+          border-color: #D97706;
+          color: #78350F;
+          box-shadow: 0 3px 10px rgba(180, 83, 9, 0.14);
+        }
+        .tt-admin-mode-bar.is-player-view {
+          background: linear-gradient(90deg, rgba(14, 165, 233, 0.24) 0%, rgba(18, 4, 34, 0.94) 100%);
+          border: 1px solid rgba(56, 189, 248, 0.68);
+          color: #E0F2FE;
+        }
+        .tt-app-viewport.is-light .tt-admin-mode-bar.is-player-view {
+          background: linear-gradient(90deg, #E0F2FE 0%, #F0F9FF 100%);
+          border-color: #0284C7;
+          color: #0C4A6E;
+        }
+        .tt-amb-left {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          min-width: 0;
+        }
+        .tt-amb-dot {
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          flex-shrink: 0;
+          background: #F59E0B;
+          box-shadow: 0 0 8px rgba(245, 158, 11, 0.9);
+        }
+        .tt-admin-mode-bar.is-player-view .tt-amb-dot {
+          background: #38BDF8;
+          box-shadow: 0 0 8px rgba(56, 189, 248, 0.9);
+        }
+        .tt-amb-txt {
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .tt-amb-txt b {
+          font-weight: 900;
+          letter-spacing: 0.04em;
+        }
+        .tt-amb-actions {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          flex-shrink: 0;
+        }
+        .tt-amb-btn {
+          min-height: 24px;
+          padding: 0 9px;
+          border-radius: 999px;
+          font-size: 0.64rem;
+          font-weight: 900;
+          cursor: pointer;
+          white-space: nowrap;
+          transition: transform 110ms ease;
+        }
+        .tt-amb-btn:active {
+          transform: scale(0.94);
+        }
+        .tt-admin-mode-bar.is-admin-view .tt-amb-btn.is-toggle {
+          background: rgba(245, 158, 11, 0.25);
+          border: 1px solid rgba(251, 191, 36, 0.6);
+          color: #FEF3C7;
+        }
+        .tt-app-viewport.is-light .tt-admin-mode-bar.is-admin-view .tt-amb-btn.is-toggle {
+          background: #FFFFFF;
+          border-color: #D97706;
+          color: #92400E;
+        }
+        .tt-admin-mode-bar.is-admin-view .tt-amb-btn.is-suite {
+          background: #F59E0B;
+          color: #1A1002;
+        }
+        .tt-admin-mode-bar.is-player-view .tt-amb-btn.is-toggle {
+          background: #0284C7;
+          color: #FFFFFF;
+        }
+        .tt-admin-mode-bar.is-player-view .tt-amb-btn.is-suite {
+          background: rgba(56, 189, 248, 0.22);
+          border: 1px solid rgba(56, 189, 248, 0.55);
+          color: #BAE6FD;
+        }
+        .tt-app-viewport.is-light .tt-admin-mode-bar.is-player-view .tt-amb-btn.is-suite {
+          background: #FFFFFF;
+          border-color: #0284C7;
+          color: #0369A1;
+        }
+
         .tt-torneos-view button:not(:disabled):active {
           transform: scale(0.95);
         }
