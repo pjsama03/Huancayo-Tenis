@@ -14,6 +14,12 @@ import {
   getMatchPermissions,
 } from '../utils/tenisEngine';
 import { buildWhatsappLink, getEffectiveContactPhone } from '../utils/cloudService';
+import {
+  CalendarMiniSvg,
+  computePlayerCommitment,
+  downloadMatchIcsFile,
+  getClubRainAlertForMatch,
+} from './RetosExtraParts';
 
 /* ==========================================================================
    CONSTANTES Y UTILIDADES DE RETOS (HORA PERÚ + ANTI-ESCASEZ + SCORE DIRECTO)
@@ -395,6 +401,7 @@ export function MatchPosterCard({
   judgePlayer,
   clubs,
   allPlayers = [],
+  allChallenges = [],
   currentUser,
   isAdmin,
   onOpenScoreModal,
@@ -403,10 +410,12 @@ export function MatchPosterCard({
   onOpenReschedule,
   onRespondReschedule,
   onOpenAssignJudge,
+  onOpenCancelMatch,
   onConfirmProposedScore,
   onDisputeProposedScore,
   onOpenPlayerProfile,
   onOpenStories,
+  onNotify,
 }) {
   const perms = getMatchPermissions(challenge, currentUser, isAdmin);
   const { dateText, timeText } = formatDynamicDateAndTime(
@@ -450,6 +459,9 @@ export function MatchPosterCard({
 
   const canManage = perms.isParticipant || perms.isJudge || isAdmin;
   const pendingResched = perms.pendingReschedule;
+  const rainAlert = getClubRainAlertForMatch(challenge, clubs);
+  const commitA = computePlayerCommitment(playerA?.id, allChallenges);
+  const commitB = computePlayerCommitment(playerB?.id, allChallenges);
   const showUploadCountdown =
     (isScheduled || isLive) &&
     !challenge.judgeId &&
@@ -481,6 +493,7 @@ export function MatchPosterCard({
           />
           <strong className="tt-match-player-name">{playerA?.name || 'Jugador A'}</strong>
           {playerA?.isTutelado && <span className="tt-tutela-mini-pill">Tutelada</span>}
+          {commitA.showBadge && <span className="tt-commit-mini-pill">{commitA.label}</span>}
           <div className="tt-match-player-meta">
             <span className="tt-cat-dot-inline" style={{ backgroundColor: catA.color }} />
             <span>{catA.name}</span>
@@ -508,6 +521,7 @@ export function MatchPosterCard({
           />
           <strong className="tt-match-player-name">{playerB?.name || 'Jugador B'}</strong>
           {playerB?.isTutelado && <span className="tt-tutela-mini-pill">Tutelada</span>}
+          {commitB.showBadge && <span className="tt-commit-mini-pill">{commitB.label}</span>}
           <div className="tt-match-player-meta">
             <span className="tt-cat-dot-inline" style={{ backgroundColor: catB.color }} />
             <span>{catB.name}</span>
@@ -663,6 +677,11 @@ export function MatchPosterCard({
           <div className="tt-match-venue-item is-subtle" style={{ color: '#7CF5C0' }}>
             <TTIcon name="shield" size={14} style={{ color: '#00DC7D' }} />
             <span>Árbitro designado: {judgePlayer.name}</span>
+          </div>
+        )}
+        {rainAlert && (
+          <div className="tt-rain-match-pill">
+            <span>☔ {rainAlert.label}</span>
           </div>
         )}
         {showUploadCountdown && (
@@ -892,6 +911,42 @@ export function MatchPosterCard({
             <TTIcon name="vision" size={14} />
             <span>Modo espectador · Solo lectura</span>
           </div>
+        )}
+
+        {isScheduled && (perms.isParticipant || perms.isJudge || isAdmin) && (
+          <button
+            type="button"
+            className="tt-icon-action-btn is-cal tt-glass-press"
+            title="Agregar a mi Calendario (.ics)"
+            aria-label="Agregar partido a mi calendario"
+            onClick={() => {
+              triggerHaptic('success');
+              const ok = downloadMatchIcsFile({
+                uid: `reto-${challenge.id}`,
+                title: `Tenis: ${playerA?.name?.split(' ')[0] || 'Jugador A'} vs ${playerB?.name?.split(' ')[0] || 'Jugador B'}`,
+                location: `${challenge.clubName || 'Cancha TOTAL TENIS'}, Huancayo`,
+                description: `${isOfficial ? 'Partido Oficial por puntos' : 'Partido Amistoso'} · TOTAL TENIS · ${challenge.ballsAgreement || ''}`,
+                startIso: challenge.scheduledIso || challenge.scheduledAt,
+              });
+              if (ok && onNotify) onNotify('Evento de calendario (.ics) descargado con recordatorio 1h antes.', 'success');
+            }}
+          >
+            <CalendarMiniSvg size={18} />
+          </button>
+        )}
+
+        {isScheduled && perms.isParticipant && onOpenCancelMatch && (
+          <button
+            type="button"
+            className="tt-btn tt-btn-ghost tt-btn-sm tt-glass-press"
+            style={{ padding: '0 10px', fontSize: '0.71rem' }}
+            onClick={() => {
+              triggerHaptic('light');
+              onOpenCancelMatch(challenge);
+            }}
+          >
+            Cancelar
+          </button>
         )}
 
         {!isFinished &&
