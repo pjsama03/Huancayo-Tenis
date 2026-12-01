@@ -20,6 +20,7 @@ import {
   downloadMatchIcsFile,
   getClubRainAlertForMatch,
 } from './RetosExtraParts';
+import { getPreMatchUploadLock } from '../utils/circuitLogicGuards';
 
 /* ==========================================================================
    CONSTANTES Y UTILIDADES DE RETOS (HORA PERÚ + ANTI-ESCASEZ + SCORE DIRECTO)
@@ -462,6 +463,7 @@ export function MatchPosterCard({
   const rainAlert = getClubRainAlertForMatch(challenge, clubs);
   const commitA = computePlayerCommitment(playerA?.id, allChallenges);
   const commitB = computePlayerCommitment(playerB?.id, allChallenges);
+  const uploadLock = getPreMatchUploadLock(challenge, isAdmin);
   const showUploadCountdown =
     (isScheduled || isLive) &&
     !challenge.judgeId &&
@@ -766,15 +768,15 @@ export function MatchPosterCard({
             ) : (
               <button
                 type="button"
-                className="tt-btn tt-btn-primary tt-btn-sm tt-glass-press"
-                style={{ flex: 1 }}
+                className={`tt-btn ${uploadLock.locked ? 'tt-btn-secondary' : 'tt-btn-primary'} tt-btn-sm tt-glass-press`}
+                style={{ flex: 1, opacity: uploadLock.locked ? 0.85 : 1 }}
                 onClick={() => {
-                  triggerHaptic('medium');
+                  triggerHaptic(uploadLock.locked ? 'warning' : 'medium');
                   onOpenScoreModal(challenge, 'direct');
                 }}
               >
-                <TTIcon name="scoreboard" size={16} />
-                Subir Resultado
+                <TTIcon name={uploadLock.locked ? 'clock' : 'scoreboard'} size={16} />
+                {uploadLock.locked ? 'Disponible al inicio' : 'Subir Resultado'}
               </button>
             )}
 
