@@ -55,6 +55,10 @@ import {
   computePlayerCommitment,
   getActiveOpenCourtSlots,
 } from '../components/RetosExtraParts';
+import {
+  computeWeeklyMatchGems,
+  getPreMatchUploadLock,
+} from '../utils/circuitLogicGuards';
 
 
 /* ==========================================================================
@@ -456,6 +460,12 @@ export default function RetosView({
         return;
       }
       const perms = getMatchPermissions(ch, currentUser, isAdmin);
+      const uploadLock = getPreMatchUploadLock(ch, isAdmin);
+      if (uploadLock.locked && !perms.isJudge && preferredMode === 'direct') {
+        triggerHaptic('warning');
+        if (onNotify) onNotify(uploadLock.reason, 'warning');
+        return;
+      }
       if (perms.isExpiredNoResult && !isAdmin) {
         triggerHaptic('warning');
         if (onNotify) {
@@ -816,6 +826,12 @@ export default function RetosView({
     if (!pA || !pB) return;
 
     const perms = getMatchPermissions(activeScoreboardChallenge, currentUser, isAdmin);
+    const preLock = getPreMatchUploadLock(activeScoreboardChallenge, isAdmin);
+    if (preLock.locked && !submittedByJudge) {
+      triggerHaptic('warning');
+      if (onNotify) onNotify(preLock.reason, 'warning');
+      return;
+    }
     if (!perms.isUploadWindowOpen && !isAdmin) {
       triggerHaptic('warning');
       if (onNotify) {
@@ -2563,15 +2579,25 @@ export default function RetosView({
                         </div>
                       )}
 
-                      {activeSbData.previewVictoryGems?.awarded > 0 && (
-                        <div className="tt-gems-preview-pill">
-                          <span>
-                            Gemas para {activeSbData.winnerPreviewObj?.name?.split(' ')[0]} ·{' '}
-                            {activeSbData.previewVictoryGems.tierLabel}
-                          </span>
-                          <strong>+{activeSbData.previewVictoryGems.awarded} 💎</strong>
-                        </div>
-                      )}
+                      {activeSbData.previewVictoryGems?.awarded > 0 && (() => {
+                        const wk = computeWeeklyMatchGems(
+                          activeSbData.winnerPreviewObj?.id,
+                          challenges,
+                          Boolean(activeSbData.winnerPreviewObj?.isVip)
+                        );
+                        const effGems = Math.min(activeSbData.previewVictoryGems.awarded, wk.remaining);
+                        return (
+                          <div className="tt-gems-preview-pill">
+                            <span>
+                              Gemas para {activeSbData.winnerPreviewObj?.name?.split(' ')[0]} ·{' '}
+                              {wk.reachedCap
+                                ? `Tope semanal alcanzado (${wk.cap}/${wk.cap} 💎 · reinicia lunes)`
+                                : `${activeSbData.previewVictoryGems.tierLabel} (${wk.used}/${wk.cap} sem.)`}
+                            </span>
+                            <strong>+{effGems} 💎</strong>
+                          </div>
+                        );
+                      })()}
 
                       <button
                         type="button"
