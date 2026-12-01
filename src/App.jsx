@@ -56,6 +56,11 @@ import {
 import { RetosDisputeModal, calculateMatchVictoryGems, formatDynamicDateAndTime } from './components/RetosParts';
 import { getActiveOpenCourtSlots } from './components/RetosExtraParts';
 import {
+  applyWeeklyGemsCap,
+  getPreMatchUploadLock,
+  isChallengeReadyForAutoClose24h,
+} from './utils/circuitLogicGuards';
+import {
   SponsorInterstitialModal,
   normalizeSponsorsConfig,
   readCachedSponsorsConfig,
@@ -1705,6 +1710,37 @@ export default function App() {
             }
           }
 
+          const weeklyCapRes =
+            totalAwardedGems > 0
+              ? applyWeeklyGemsCap(
+                  totalAwardedGems,
+                  p.id,
+                  challengesRef.current.filter((c) => c.id !== challenge.id),
+                  Boolean(p.isVip)
+                )
+              : {
+                  awarded: 0,
+                  capped: false,
+                  usedAfter: 0,
+                  cap: p.isVip ? 65 : 25,
+                };
+
+          const finalAwardedGems = weeklyCapRes.awarded;
+          let finalLedgerItems = ledgerItems;
+          if (weeklyCapRes.capped) {
+            finalLedgerItems =
+              finalAwardedGems > 0
+                ? [
+                    {
+                      type: 'credit',
+                      amount: finalAwardedGems,
+                      title: 'Victoria oficial (Tope semanal alcanzado)',
+                      detail: `Acreditadas +${finalAwardedGems} 💎 hasta el tope semanal de ${weeklyCapRes.cap} 💎 (${finishedChallenge.scoreSummary})`,
+                    },
+                  ]
+                : [];
+          }
+
           return {
             updated: {
               ...p,
@@ -1714,11 +1750,13 @@ export default function App() {
               streak: nextStreak,
               calibrationPlayed: nextCalib,
               rankTrend: won ? Math.max(1, (Number(p.rankTrend) || 0) + 1) : -1,
-              gems: (Number(p.gems) || 0) + totalAwardedGems,
-              weeklyGemsEarned: (Number(p.weeklyGemsEarned) || 0) + totalAwardedGems,
+              gems: (Number(p.gems) || 0) + finalAwardedGems,
+              weeklyGemsEarned: weeklyCapRes.usedAfter,
             },
-            totalAwardedGems,
-            ledgerItems,
+            totalAwardedGems: finalAwardedGems,
+            weeklyCapped: weeklyCapRes.capped,
+            weeklyCapLimit: weeklyCapRes.cap,
+            ledgerItems: finalLedgerItems,
           };
         };
 
@@ -1784,6 +1822,10 @@ export default function App() {
                 ...(finishedChallenge.liveScore || {}),
                 _meta: {
                   ...(finishedChallenge.liveScore?._meta || {}),
+                  gemsAwardedByPlayer: {
+                    ...(resA ? { [resA.updated.id]: resA.totalAwardedGems } : {}),
+                    ...(resB ? { [resB.updated.id]: resB.totalAwardedGems } : {}),
+                  },
                   rankReveal: rankRevealMeta,
                 },
               },
@@ -1884,6 +1926,13 @@ export default function App() {
 
       if (!isParticipant && !isJudge && !effectiveIsAdmin) {
         showToast('Solo los contendientes, el Árbitro o el Comité pueden cargar resultados.', 'warning');
+        return;
+      }
+
+      const preMatchLock = getPreMatchUploadLock(challenge, effectiveIsAdmin);
+      if (preMatchLock.locked && !submittedByJudge) {
+        triggerHaptic('warning');
+        showToast(preMatchLock.reason, 'warning');
         return;
       }
 
@@ -2053,6 +2102,47 @@ export default function App() {
     },
     [requireAuth, effectiveIsAdmin, currentUser, applyOfficialMatchResult, showToast]
   );
+
+  // Bloque 3 · Auto-cierre real a las 24 h (Silencio Positivo para SCORE_PROPOSED)
+  useEffect(() => {
+    if (!cloudSynced || (!currentUserId && !isAdminSession)) return undefined;
+
+    const sweepAutoClose24h = async () => {
+      const readyList = (challengesRef.current || []).filter((c) => {
+        if (!isChallengeReadyForAutoClose24h(c)) return false;
+        if (isAdminSession) return true;
+        return c.playerAId === currentUserId || c.playerBId === currentUserId;
+      });
+      if (!readyList.length) return;
+
+      for (const ch of readyList) {
+        const meta = ch.liveScore?._meta || {};
+        const winnerSide = meta.winnerSide || (ch.winnerId === ch.playerAId ? 'A' : 'B');
+        await applyOfficialMatchResult({
+          challenge: ch,
+          winnerSide,
+          summary: ch.scoreSummary,
+          deltaA: ch.eloDeltaA,
+          deltaB: ch.eloDeltaB,
+          newPointsA: meta.newPointsA,
+          newPointsB: meta.newPointsB,
+          liveScore: {
+            ...(ch.liveScore || {}),
+            _meta: {
+              ...meta,
+              autoConfirmed24hAt: new Date().toISOString(),
+            },
+          },
+          isWalkover: Boolean(meta.isWalkover),
+          autoJumpToRanking: false,
+        });
+      }
+    };
+
+    sweepAutoClose24h();
+    const timerId = window.setInterval(sweepAutoClose24h, 300000);
+    return () => window.clearInterval(timerId);
+  }, [cloudSynced, currentUserId, isAdminSession, applyOfficialMatchResult]);
 
   const handleDisputeProposedScore = useCallback(
     (ch) => {
