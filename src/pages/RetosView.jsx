@@ -48,6 +48,13 @@ import {
   buildSponsorHref,
   getActiveSponsorsByLevel,
 } from '../components/SponsorPlacements';
+import {
+  OpenCourtBoardModal,
+  OpenCourtPublishModal,
+  RetosCancelMatchModal,
+  computePlayerCommitment,
+  getActiveOpenCourtSlots,
+} from '../components/RetosExtraParts';
 
 
 /* ==========================================================================
@@ -179,6 +186,13 @@ export default function RetosView({
   isAdmin = false,
   theme = 'dark',
   sponsorsConfig = null,
+  openCourtSlots = [],
+  openCourtModalSignal = 0,
+  onConsumeOpenCourtSignal,
+  onPublishOpenSlot,
+  onCancelOpenSlot,
+  onClaimOpenSlot,
+  onFairCancelChallenge,
   onTrackSponsorImpression,
   onTrackSponsorClick,
   quickChallengeRival = null,
@@ -218,6 +232,21 @@ export default function RetosView({
   const [assignJudgeTarget, setAssignJudgeTarget] = useState(null);
   const [celebrationPayload, setCelebrationPayload] = useState(null);
   const [showWalkoverBox, setShowWalkoverBox] = useState(false);
+  const [openCourtPublishOpen, setOpenCourtPublishOpen] = useState(false);
+  const [openCourtBoardOpen, setOpenCourtBoardOpen] = useState(false);
+  const [cancelMatchTarget, setCancelMatchTarget] = useState(null);
+
+  const activeOpenCourtSlots = useMemo(
+    () => getActiveOpenCourtSlots(openCourtSlots),
+    [openCourtSlots]
+  );
+
+  useEffect(() => {
+    if (!openCourtModalSignal) return;
+    setSubTab('cartelera');
+    setOpenCourtBoardOpen(true);
+    if (onConsumeOpenCourtSignal) onConsumeOpenCourtSignal();
+  }, [openCourtModalSignal, onConsumeOpenCourtSignal]);
 
   const [formMode, setFormMode] = useState('Por puntos');
   const [formClubId, setFormClubId] = useState(clubs?.[0]?.id || 'club-country');
@@ -1317,6 +1346,26 @@ export default function RetosView({
             ))}
           </div>
 
+          {activeOpenCourtSlots.length > 0 && (
+            <button
+              type="button"
+              className="tt-oc-slim-strip"
+              onClick={() => {
+                triggerHaptic('medium');
+                setOpenCourtBoardOpen(true);
+              }}
+            >
+              <span className="tt-oc-slim-dot" aria-hidden="true" />
+              <span className="tt-oc-slim-txt">
+                ⚡ <b>{activeOpenCourtSlots.length}</b>{' '}
+                {activeOpenCourtSlots.length === 1 ? 'cupo abierto hoy' : 'cupos abiertos hoy'} (
+                {activeOpenCourtSlots.filter((s) => s.kind !== 'DOUBLES_NEED_ONE').length} Singles ·{' '}
+                {activeOpenCourtSlots.filter((s) => s.kind === 'DOUBLES_NEED_ONE').length} Dobles)
+              </span>
+              <span className="tt-oc-slim-go">Ver ›</span>
+            </button>
+          )}
+
           <SponsorStaticBanner
             sponsorsConfig={sponsorsConfig}
             theme={theme}
@@ -1371,6 +1420,7 @@ export default function RetosView({
                         judgePlayer={ch.judgeId ? playersMap[ch.judgeId] : null}
                         clubs={clubs}
                         allPlayers={players}
+                        allChallenges={challenges}
                         currentUser={currentUser}
                         isAdmin={isAdmin}
                         onOpenScoreModal={openScoreModal}
@@ -1383,6 +1433,8 @@ export default function RetosView({
                         }}
                         onRespondReschedule={handleRespondReschedule}
                         onOpenAssignJudge={(item) => setAssignJudgeTarget(item)}
+                        onOpenCancelMatch={(item) => setCancelMatchTarget(item)}
+                        onNotify={onNotify}
                         onConfirmProposedScore={onConfirmProposedScore}
                         onDisputeProposedScore={onDisputeProposedScore}
                         onOpenPlayerProfile={onOpenPlayerProfile}
@@ -1413,6 +1465,7 @@ export default function RetosView({
                     judgePlayer={ch.judgeId ? playersMap[ch.judgeId] : null}
                     clubs={clubs}
                     allPlayers={players}
+                    allChallenges={challenges}
                     currentUser={currentUser}
                     isAdmin={isAdmin}
                     onOpenScoreModal={openScoreModal}
@@ -1425,6 +1478,8 @@ export default function RetosView({
                     }}
                     onRespondReschedule={handleRespondReschedule}
                     onOpenAssignJudge={(item) => setAssignJudgeTarget(item)}
+                    onOpenCancelMatch={(item) => setCancelMatchTarget(item)}
+                    onNotify={onNotify}
                     onConfirmProposedScore={onConfirmProposedScore}
                     onDisputeProposedScore={onDisputeProposedScore}
                     onOpenPlayerProfile={onOpenPlayerProfile}
@@ -1546,6 +1601,7 @@ export default function RetosView({
                             judgePlayer={ch.judgeId ? playersMap[ch.judgeId] : null}
                             clubs={clubs}
                             allPlayers={players}
+                            allChallenges={challenges}
                             currentUser={currentUser}
                             isAdmin={isAdmin}
                             onOpenScoreModal={openScoreModal}
@@ -1558,6 +1614,8 @@ export default function RetosView({
                             }}
                             onRespondReschedule={handleRespondReschedule}
                             onOpenAssignJudge={(item) => setAssignJudgeTarget(item)}
+                            onOpenCancelMatch={(item) => setCancelMatchTarget(item)}
+                            onNotify={onNotify}
                             onConfirmProposedScore={onConfirmProposedScore}
                             onDisputeProposedScore={onDisputeProposedScore}
                             onOpenPlayerProfile={onOpenPlayerProfile}
@@ -1588,6 +1646,7 @@ export default function RetosView({
                         judgePlayer={ch.judgeId ? playersMap[ch.judgeId] : null}
                         clubs={clubs}
                         allPlayers={players}
+                        allChallenges={challenges}
                         currentUser={currentUser}
                         isAdmin={isAdmin}
                         onOpenScoreModal={openScoreModal}
@@ -1600,6 +1659,8 @@ export default function RetosView({
                         }}
                         onRespondReschedule={handleRespondReschedule}
                         onOpenAssignJudge={(item) => setAssignJudgeTarget(item)}
+                        onOpenCancelMatch={(item) => setCancelMatchTarget(item)}
+                        onNotify={onNotify}
                         onConfirmProposedScore={onConfirmProposedScore}
                         onDisputeProposedScore={onDisputeProposedScore}
                         onOpenPlayerProfile={onOpenPlayerProfile}
@@ -1658,6 +1719,41 @@ export default function RetosView({
           )}
 
           <div className="tt-radar-controls">
+            <div className="tt-oc-lanzar-bar">
+              <button
+                type="button"
+                className="tt-oc-lanzar-btn"
+                onClick={() => {
+                  if (!currentUser) {
+                    if (onNotify) onNotify('Inicia sesión para publicar en Cancha Abierta.', 'info');
+                    if (onOpenAuth) onOpenAuth('login');
+                    return;
+                  }
+                  if (currentUser.isTutorOnly) {
+                    if (onNotify) onNotify('Cambia a la subcuenta de tu hijo en Perfil para publicar.', 'info');
+                    return;
+                  }
+                  triggerHaptic('medium');
+                  setOpenCourtPublishOpen(true);
+                }}
+              >
+                <span>⚡ Publicar Cancha Abierta (Singles / Falta 1 Dobles)</span>
+                <b>Crear ›</b>
+              </button>
+              {activeOpenCourtSlots.length > 0 && (
+                <button
+                  type="button"
+                  className="tt-btn tt-btn-secondary tt-btn-sm"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setOpenCourtBoardOpen(true);
+                  }}
+                >
+                  Ver ({activeOpenCourtSlots.length})
+                </button>
+              )}
+            </div>
+
             <div className="tt-search-box">
               <TTIcon name="search" size={17} style={{ opacity: 0.7 }} />
               <input
@@ -1760,6 +1856,12 @@ export default function RetosView({
                         <strong>{player.name}</strong>
                         {player.isVip && <span className="tt-vip-micro-pill">VIP</span>}
                         {player.isTutelado && <span className="tt-tutela-mini-pill">Tutelada</span>}
+                        {(() => {
+                          const cmt = computePlayerCommitment(player.id, challenges);
+                          return cmt.showBadge ? (
+                            <span className="tt-commit-mini-pill">{cmt.label}</span>
+                          ) : null;
+                        })()}
                       </div>
 
                       <div className="tt-rival-meta-line">
@@ -2958,6 +3060,39 @@ export default function RetosView({
         celebrationPayload={celebrationPayload}
         onOpenStoriesWithMatch={onOpenStoriesWithMatch}
         onClose={() => setCelebrationPayload(null)}
+      />
+
+      <OpenCourtPublishModal
+        isOpen={openCourtPublishOpen}
+        onClose={() => setOpenCourtPublishOpen(false)}
+        currentUser={currentUser}
+        clubs={clubs}
+        challenges={challenges}
+        activeSlots={activeOpenCourtSlots}
+        onPublish={onPublishOpenSlot}
+        onNotify={onNotify}
+      />
+
+      <OpenCourtBoardModal
+        isOpen={openCourtBoardOpen}
+        onClose={() => setOpenCourtBoardOpen(false)}
+        slots={activeOpenCourtSlots}
+        players={players}
+        currentUser={currentUser}
+        isAdmin={isAdmin}
+        onClaimSlot={onClaimOpenSlot}
+        onCancelSlot={onCancelOpenSlot}
+        onOpenPublish={() => setOpenCourtPublishOpen(true)}
+        onOpenAuth={onOpenAuth}
+        onNotify={onNotify}
+      />
+
+      <RetosCancelMatchModal
+        challenge={cancelMatchTarget}
+        currentUser={currentUser}
+        allChallenges={challenges}
+        onConfirmCancel={onFairCancelChallenge}
+        onClose={() => setCancelMatchTarget(null)}
       />
 
       <style>{`
@@ -4775,6 +4910,177 @@ export default function RetosView({
         .tt-day-group-head small {
           color: var(--tt-text-muted);
           font-weight: 800;
+        }
+
+
+        /* BLOQUE 3B: CANCHA ABIERTA (1 LÍNEA) · CALENDARIO .ICS · LLUVIA · COMPROMISO POSITIVO */
+        .tt-oc-slim-strip {
+          width: 100%;
+          min-height: 40px;
+          padding: 7px 12px;
+          border-radius: 14px;
+          background: linear-gradient(90deg, rgba(0, 220, 125, 0.18) 0%, rgba(30, 7, 52, 0.92) 100%);
+          border: 1.5px solid rgba(0, 220, 125, 0.52);
+          color: #FAF9F5;
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          font-size: 0.75rem;
+          font-weight: 800;
+          cursor: pointer;
+          transition: transform 110ms ease;
+        }
+        .tt-oc-slim-strip:active {
+          transform: scale(0.985);
+        }
+        .tt-retos-view.is-light .tt-oc-slim-strip {
+          background: linear-gradient(90deg, #E8FBF2 0%, #FFFFFF 100%);
+          border-color: #00A85B;
+          color: #1E0734;
+        }
+        .tt-oc-slim-dot {
+          width: 8px;
+          height: 8px;
+          border-radius: 50%;
+          background: #00DC7D;
+          box-shadow: 0 0 8px rgba(0, 220, 125, 0.9);
+          flex-shrink: 0;
+        }
+        .tt-oc-slim-txt {
+          flex: 1;
+          text-align: left;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .tt-oc-slim-go {
+          padding: 3px 9px;
+          border-radius: 999px;
+          background: #00DC7D;
+          color: #0D0219;
+          font-size: 0.68rem;
+          font-weight: 900;
+          flex-shrink: 0;
+        }
+        .tt-oc-lanzar-bar {
+          display: flex;
+          gap: 8px;
+          align-items: center;
+        }
+        .tt-oc-lanzar-btn {
+          flex: 1;
+          min-height: 44px;
+          padding: 0 13px;
+          border-radius: 14px;
+          background: linear-gradient(135deg, rgba(0, 220, 125, 0.16) 0%, #270A46 100%);
+          border: 1.5px solid rgba(0, 220, 125, 0.5);
+          color: #FAF9F5;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          font-size: 0.76rem;
+          font-weight: 800;
+          text-align: left;
+          cursor: pointer;
+        }
+        .tt-retos-view.is-light .tt-oc-lanzar-btn {
+          background: linear-gradient(135deg, #E8FBF2 0%, #F7F4FC 100%);
+          border-color: #00A85B;
+          color: #1E0734;
+        }
+        .tt-oc-lanzar-btn b {
+          color: #00DC7D;
+          font-size: 0.74rem;
+          white-space: nowrap;
+        }
+        .tt-retos-view.is-light .tt-oc-lanzar-btn b {
+          color: #007A44;
+        }
+        .tt-oc-card {
+          padding: 12px;
+          border-radius: 16px;
+          background: var(--tt-surface-2);
+          border: 1px solid var(--tt-border);
+          display: flex;
+          flex-direction: column;
+          gap: 9px;
+        }
+        .tt-oc-top {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+        .tt-oc-badge {
+          padding: 3px 9px;
+          border-radius: 999px;
+          background: rgba(0, 220, 125, 0.16);
+          border: 1px solid rgba(0, 220, 125, 0.45);
+          color: var(--tt-emerald-text);
+          font-size: 0.65rem;
+          font-weight: 900;
+        }
+        .tt-oc-badge.is-doubles {
+          background: rgba(229, 193, 108, 0.18);
+          border-color: rgba(229, 193, 108, 0.5);
+          color: #E5C16C;
+        }
+        .tt-oc-time {
+          font-size: 0.72rem;
+          font-weight: 800;
+          color: var(--tt-text-muted);
+        }
+        .tt-oc-mid {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+        }
+        .tt-icon-action-btn.is-cal {
+          background: linear-gradient(180deg, rgba(56, 189, 248, 0.24) 0%, rgba(2, 132, 199, 0.14) 100%);
+          color: #7DD3FC;
+          border: 1.5px solid rgba(56, 189, 248, 0.5);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 3px 0 rgba(12, 74, 110, 0.7);
+          cursor: pointer;
+        }
+        .tt-retos-view.is-light .tt-icon-action-btn.is-cal {
+          background: linear-gradient(180deg, #E8F6FE 0%, #D5ECFC 100%);
+          color: #0369A1;
+          border-color: rgba(2, 132, 199, 0.45);
+          box-shadow: inset 0 1px 0 #FFFFFF, 0 3px 0 #93C5FD;
+        }
+        .tt-rain-match-pill {
+          margin-top: 3px;
+          padding: 6px 10px;
+          border-radius: 10px;
+          background: rgba(239, 68, 68, 0.18);
+          border: 1px solid rgba(248, 113, 113, 0.52);
+          color: #FECACA;
+          font-size: 0.7rem;
+          font-weight: 800;
+          line-height: 1.35;
+        }
+        .tt-retos-view.is-light .tt-rain-match-pill {
+          background: #FFF1F2;
+          border-color: #FB7185;
+          color: #BE123C;
+        }
+        .tt-commit-mini-pill {
+          display: inline-block;
+          padding: 2px 7px;
+          border-radius: 7px;
+          background: rgba(0, 220, 125, 0.14);
+          border: 1px solid rgba(0, 220, 125, 0.38);
+          color: var(--tt-emerald-text);
+          font-size: 0.58rem;
+          font-weight: 900;
+          letter-spacing: 0.03em;
+        }
+        .tt-retos-view.is-light .tt-commit-mini-pill {
+          background: #E8FBF2;
+          border-color: #00A85B;
+          color: #007A44;
         }
 
         .tt-rule-callout.is-warn {
