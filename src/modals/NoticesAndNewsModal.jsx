@@ -18,6 +18,7 @@ import {
   doesOpenSlotMatchPlayer,
   getActiveOpenCourtSlots,
 } from '../components/RetosExtraParts';
+import { computeMonthlyActivityStatus } from '../utils/circuitLogicGuards';
 
 /* ==========================================================================
    ZONA DE EDICIÓN RÁPIDA (FUENTES RSS, MARCADORES PRO Y AVISO DEL CIRCUITO)
@@ -559,24 +560,51 @@ export default function NoticesAndNewsModal({
     const items = [];
 
     if (currentUser?.id) {
-      // A. Marcadores propuestos por el rival esperando confirmación
+      const nowMs = Date.now();
+
+      // A0. Alerta automática de Actividad Mensual (desde el Día 21 si >2,000 pts o Top 20)
+      const activityStatus = computeMonthlyActivityStatus(currentUser, players, challenges);
+      if (activityStatus.showDay21Alert) {
+        items.push({
+          id: `noti-activity-${activityStatus.monthKey}`,
+          category: 'ACTIVIDAD DEL MES',
+          unread: !readIds.includes(`noti-activity-${activityStatus.monthKey}`),
+          title: `Te ${activityStatus.remainingMatches === 1 ? 'falta 1 partido' : `faltan ${activityStatus.remainingMatches} partidos`} este mes (${activityStatus.playedThisMonth}/${activityStatus.quota})`,
+          subtitle: `Para evitar el ajuste mensual de -${activityStatus.projectedPenalty || 35} pts (sin bajar de categoría), pacta un reto oficial o solicita tu Escudo de Pausa en Perfil.`,
+          timeLabel: `Día ${activityStatus.dayOfMonth} del mes`,
+          logo: ASSETS.logo,
+          type: 'GO_TO_TAB',
+          targetTab: 'retos',
+          ctaLabel: 'LANZAR UN RETO',
+        });
+      }
+
+      // A. Marcadores propuestos esperando confirmación (clásico o doble confirmación de Árbitro)
       (challenges || [])
-        .filter(
-          (c) =>
-            c.status === 'SCORE_PROPOSED' &&
-            (c.playerAId === currentUser.id || c.playerBId === currentUser.id) &&
-            c.proposedBy &&
-            c.proposedBy !== currentUser.id
-        )
+        .filter((c) => {
+          if (c.status !== 'SCORE_PROPOSED') return false;
+          const isA = c.playerAId === currentUser.id;
+          const isB = c.playerBId === currentUser.id;
+          if (!isA && !isB) return false;
+          const meta = c.liveScore?._meta || {};
+          if (meta.judgeSubmitted) {
+            const conf = meta.confirmations || { a: false, b: false };
+            return (isA && !conf.a) || (isB && !conf.b);
+          }
+          return Boolean(c.proposedBy && c.proposedBy !== currentUser.id);
+        })
         .forEach((ch) => {
-          const rival = playersMap[ch.proposedBy];
+          const meta = ch.liveScore?._meta || {};
+          const proposer = playersMap[ch.proposedBy];
           const club = getClubById(clubs, ch.clubId);
           items.push({
             id: `noti-score-${ch.id}`,
-            category: 'CONFIRMAR MARCADOR',
+            category: meta.judgeSubmitted ? 'REVISIÓN · ÁRBITRO' : 'CONFIRMAR MARCADOR',
             unread: !readIds.includes(`noti-score-${ch.id}`),
-            title: `${rival?.name || 'Tu rival'} subió el resultado (${ch.scoreSummary || 'Ver sets'})`,
-            subtitle: `${ch.clubName} · Confírmalo para actualizar tus puntos al instante`,
+            title: meta.judgeSubmitted
+              ? `El Árbitro cerró tu partido (${ch.scoreSummary || 'Ver sets'})`
+              : `${proposer?.name || 'Tu rival'} subió el resultado (${ch.scoreSummary || 'Ver sets'})`,
+            subtitle: `${ch.clubName} · Confírmalo o impúgnalo para actualizar tus puntos`,
             timeLabel: 'Acción requerida',
             logo: club?.logo || ASSETS.logo,
             type: 'GO_TO_TAB',
@@ -585,9 +613,14 @@ export default function NoticesAndNewsModal({
           });
         });
 
-      // B. Retos entrantes pendientes
+      // B. Retos entrantes pendientes vigentes (excluye los ya vencidos)
       (challenges || [])
-        .filter((c) => c.status === 'PENDING' && c.playerBId === currentUser.id)
+        .filter((c) => {
+          if (c.status !== 'PENDING' || c.playerBId !== currentUser.id) return false;
+          const raw = c.scheduledIso || c.scheduledAt;
+          const schedMs = raw ? new Date(raw).getTime() : 0;
+          return !(schedMs > 0 && !Number.isNaN(schedMs) && nowMs > schedMs);
+        })
         .forEach((ch) => {
           const challenger = playersMap[ch.playerAId];
           const club = getClubById(clubs, ch.clubId);
@@ -706,7 +739,7 @@ export default function NoticesAndNewsModal({
     });
 
     return items;
-  }, [currentUser, challenges, playersMap, clubs, tournaments, notices, openCourtSlots, readIds]);
+  }, [currentUser, players, challenges, playersMap, clubs, tournaments, notices, openCourtSlots, readIds]);
 
   const unreadCount = useMemo(
     () => notificationItems.filter((item) => item.unread).length,
