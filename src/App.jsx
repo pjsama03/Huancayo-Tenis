@@ -53,7 +53,8 @@ import {
   TTIcon,
   triggerHaptic,
 } from './components/AppIcons';
-import { RetosDisputeModal, calculateMatchVictoryGems } from './components/RetosParts';
+import { RetosDisputeModal, calculateMatchVictoryGems, formatDynamicDateAndTime } from './components/RetosParts';
+import { getActiveOpenCourtSlots } from './components/RetosExtraParts';
 import {
   SponsorInterstitialModal,
   normalizeSponsorsConfig,
@@ -520,6 +521,7 @@ export default function App() {
   const [previewEventAnnouncement, setPreviewEventAnnouncement] = useState(null);
   const [eventAnnouncementOpen, setEventAnnouncementOpen] = useState(false);
   const [quickChallengeRival, setQuickChallengeRival] = useState(null);
+  const [openCourtModalSignal, setOpenCourtModalSignal] = useState(0);
   const [pendingRankReveal, setPendingRankReveal] = useState(null);
   const activeRevealChallengeIdRef = useRef(null);
 
@@ -2260,6 +2262,175 @@ export default function App() {
     }
   }, []);
 
+  const persistOpenCourtSlots = useCallback(async (nextSlots) => {
+    const cleaned = getActiveOpenCourtSlots(nextSlots);
+    const baseSp = normalizeSponsorsConfig(sponsorsConfigRef.current);
+    const nextCfg = { ...baseSp, openCourtSlots: cleaned };
+    setSponsorsConfig(nextCfg);
+    writeCachedSponsorsConfig(nextCfg);
+    try {
+      await saveCloudSetting('sponsors_config', nextCfg);
+    } catch (err) {
+      console.error('[TOTAL TENIS] Error guardando Cancha Abierta:', err);
+    }
+  }, []);
+
+  const handlePublishOpenSlot = useCallback(
+    async (slot) => {
+      if (!requireAuth('publicar en Cancha Abierta')) return;
+      if (!slot?.id) return;
+      const currentList = getActiveOpenCourtSlots(sponsorsConfigRef.current?.openCourtSlots || []);
+      const filtered = currentList.filter((s) => s.creatorId !== slot.creatorId);
+      await persistOpenCourtSlots([slot, ...filtered]);
+      showToast('¡Cupo publicado en Cancha Abierta! Los jugadores de tu nivel ya lo ven.', 'success');
+    },
+    [requireAuth, persistOpenCourtSlots, showToast]
+  );
+
+  const handleCancelOpenSlot = useCallback(
+    async (slotId) => {
+      if (!slotId) return;
+      const currentList = getActiveOpenCourtSlots(sponsorsConfigRef.current?.openCourtSlots || []);
+      await persistOpenCourtSlots(currentList.filter((s) => s.id !== slotId));
+      showToast('Publicación retirada de Cancha Abierta.', 'info');
+    },
+    [persistOpenCourtSlots, showToast]
+  );
+
+  const handleClaimOpenSlot = useCallback(
+    async (slot, creatorPhone = '') => {
+      if (!requireAuth('tomar un cupo de Cancha Abierta')) return;
+      if (!slot?.id || !currentUser?.id) return;
+
+      const currentList = getActiveOpenCourtSlots(sponsorsConfigRef.current?.openCourtSlots || []);
+      const stillOpen = currentList.find((s) => s.id === slot.id);
+      if (!stillOpen) {
+        showToast('Este cupo acaba de ser tomado por otro jugador.', 'warning');
+        return;
+      }
+
+      if (slot.kind === 'DOUBLES_NEED_ONE') {
+        await persistOpenCourtSlots(currentList.filter((s) => s.id !== slot.id));
+        sendPushNotification({
+          targetPlayerIds: resolvePushRecipients([slot.creatorId], playersRef.current),
+          title: '🎾 ¡Se completó tu Dobles!',
+          message: `${currentUser.name} tomó el 4º cupo para hoy (${slot.timeLabel}) en ${slot.clubName}.`,
+          path: '/',
+        });
+        showToast('¡Cupo de Dobles tomado! Te abrimos WhatsApp para coordinar la cancha.', 'success');
+        if (creatorPhone) {
+          const msg = `Hola ${slot.creatorName}, acabo de tomar tu cupo de "Falta 1 para Dobles" en TOTAL TENIS (${slot.dateLabel} · ${slot.timeLabel} en ${slot.clubName}). ¡Nos vemos en cancha!`;
+          window.open(buildWhatsappLink(creatorPhone, msg), '_blank', 'noopener,noreferrer');
+        }
+        return;
+      }
+
+      const conflict = Engine.findScheduleConflict(challengesRef.current, {
+        challengerId: currentUser.id,
+        rivalId: slot.creatorId,
+        targetIso: slot.scheduledIso,
+        blockMinutes: 90,
+        onlyConfirmedForSelf: true,
+      });
+      if (conflict.conflict) {
+        triggerHaptic('warning');
+        const c = conflict.challenge;
+        showToast(
+          conflict.who === 'self'
+            ? `No puedes tomar este cupo: ya tienes un partido a esa hora (${c.dateLabel} · ${c.timeLabel}).`
+            : `${slot.creatorName} ya tiene otro partido confirmado a esa hora.`,
+          'warning'
+        );
+        return;
+      }
+
+      const { dateText, timeText } = formatDynamicDateAndTime(slot.scheduledIso);
+      const newChallenge = {
+        id: `ch-${Date.now()}`,
+        isDemo: false,
+        playerAId: slot.creatorId,
+        playerBId: currentUser.id,
+        judgeId: null,
+        judgeName: '',
+        clubId: slot.clubId || 'custom',
+        clubName: slot.clubName || 'Sede por definir',
+        scheduledIso: slot.scheduledIso,
+        dateLabel: dateText,
+        timeLabel: timeText,
+        mode: slot.kind === 'SINGLES_OFFICIAL' ? 'Por puntos' : 'Amistoso',
+        ballsAgreement: 'Pelotas por acuerdo en cancha',
+        status: 'SCHEDULED',
+        rescheduleCount: 0,
+        pendingReschedule: null,
+        liveScore: Engine.createEmptyLiveScore(),
+        winnerId: null,
+      };
+
+      await persistOpenCourtSlots(currentList.filter((s) => s.id !== slot.id));
+      setChallenges((prev) => mergeListById(prev, newChallenge, true));
+      await upsertCloudChallenge(newChallenge);
+
+      sendPushNotification({
+        targetPlayerIds: resolvePushRecipients([slot.creatorId], playersRef.current),
+        title: '🎾 ¡Ya tienes rival de Cancha Abierta!',
+        message: `${currentUser.name} aceptó tu partido (${dateText} · ${timeText}) en ${slot.clubName}.`,
+        path: '/',
+      });
+      showToast(`¡Partido confirmado contra ${slot.creatorName}! Ya aparece en Hoy.`, 'success');
+    },
+    [requireAuth, currentUser, persistOpenCourtSlots, showToast]
+  );
+
+  const handleFairCancelChallenge = useCallback(
+    async (ch, cancelInfo) => {
+      if (!requireAuth('cancelar un encuentro')) return;
+      if (!ch?.id || !currentUser?.id) return;
+
+      const cancelMeta = {
+        cancelledBy: currentUser.id,
+        cancelledByName: currentUser.name,
+        cancelType: cancelInfo?.cancelType || 'EARLY_NOTICE',
+        reason: cancelInfo?.reason || 'Cancelado por el jugador',
+        hoursBefore: cancelInfo?.hoursBefore ?? 12,
+        seasonKey: cancelInfo?.seasonKey || '',
+        cancelledAt: new Date().toISOString(),
+      };
+
+      const nextLiveScore = {
+        ...(ch.liveScore || Engine.createEmptyLiveScore()),
+        _meta: {
+          ...(ch.liveScore?._meta || {}),
+          cancelMeta,
+        },
+      };
+
+      await handleUpdateChallenge(ch.id, {
+        status: 'DECLINED',
+        pendingReschedule: null,
+        liveScore: nextLiveScore,
+      });
+
+      const rivalId = currentUser.id === ch.playerAId ? ch.playerBId : ch.playerAId;
+      sendPushNotification({
+        targetPlayerIds: resolvePushRecipients([rivalId], playersRef.current),
+        title: 'Aviso de cancelación de partido',
+        message: `${currentUser.name} canceló el duelo en ${ch.clubName} (${cancelMeta.reason}).`,
+        path: '/',
+      });
+
+      triggerHaptic('info');
+      showToast(
+        cancelMeta.cancelType === 'EARLY_NOTICE'
+          ? 'Partido cancelado con anticipación. Tu perfil sigue 100% limpio.'
+          : cancelMeta.cancelType === 'WILDCARD_EXCUSE'
+          ? 'Comodín de Imprevisto aplicado: avisamos a tu rival y tu historial quedó limpio.'
+          : 'Partido cancelado y notificado a tu rival.',
+        'info'
+      );
+    },
+    [requireAuth, currentUser, handleUpdateChallenge, showToast]
+  );
+
   const handleEventAnnouncementAction = useCallback(
     (ann) => {
       if (!ann) return;
@@ -2661,6 +2832,13 @@ export default function App() {
                 theme={theme}
                 sunlightMode={sunlightMode}
                 sponsorsConfig={sponsorsConfig}
+                openCourtSlots={sponsorsConfig?.openCourtSlots || []}
+                openCourtModalSignal={openCourtModalSignal}
+                onConsumeOpenCourtSignal={() => setOpenCourtModalSignal(0)}
+                onPublishOpenSlot={handlePublishOpenSlot}
+                onCancelOpenSlot={handleCancelOpenSlot}
+                onClaimOpenSlot={handleClaimOpenSlot}
+                onFairCancelChallenge={handleFairCancelChallenge}
                 onTrackSponsorImpression={handleTrackSponsorImpression}
                 onTrackSponsorClick={handleTrackSponsorClick}
                 quickChallengeRival={quickChallengeRival}
@@ -3234,6 +3412,12 @@ export default function App() {
         challenges={challenges}
         tournaments={tournaments}
         notices={notices}
+        openCourtSlots={sponsorsConfig?.openCourtSlots || []}
+        onOpenOpenCourtBoard={() => {
+          setActiveTab('retos');
+          setOpenCourtModalSignal((s) => s + 1);
+          scrollMainToTop();
+        }}
         onAcceptChallenge={(ch) => {
           handleUpdateChallenge(ch.id, { status: 'SCHEDULED' });
           showToast('¡Desafío confirmado en Cartelera!', 'success');
