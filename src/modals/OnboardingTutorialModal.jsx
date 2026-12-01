@@ -9,58 +9,58 @@ import {
 /* ==========================================================================
    ZONA DE EDICIÓN RÁPIDA (LOS 4 PASOS DE LA GUÍA INTERACTIVA)
    --------------------------------------------------------------------------
-   - Cambia textos, tips o pestaña de destino aquí sin tocar diseño ni lógica.
+- Cambia textos, tips o pestaña de destino aquí sin tocar diseño ni lógica.
    ========================================================================== */
 export const TUTORIAL_STORAGE_KEY = 'tt_tutorial_seen_v1';
 
 export const TUTORIAL_EDITABLE_STEPS = [
   {
     id: 'step-1',
-    badge: 'PASO 1 DE 4 · CALIBRACIÓN 0/5',
-    title: 'Tus primeros 5 partidos fijan tu nivel real',
+    badge: 'REGLA 1 DE 4 · PARTIDOS Y MARCADORES',
+    title: 'Calibra en 5 partidos y sube tu marcador en 6 h',
     description:
-      'Empiezas con un puntaje provisional según tus respuestas. En tus primeros 5 encuentros en cancha, cada game y cada tie-break que pelees calibran tu categoría exacta.',
-    tip: 'Incluso si pierdes ante un rival duro, hacer games protege tu puntaje.',
-    icon: 'chart',
+      'Tus primeros 5 encuentros fijan tu categoría real. El marcador se habilita desde 15 min antes del inicio y tienes hasta 6 h para subirlo (si no hay Árbitro). Tu rival confirma o impugna; si no responde en 24 h, se valida solo.',
+    tip: 'En Retos → Lanzar Reto también puedes publicar en Cancha Abierta (Singles o Falta 1 para Dobles).',
+    icon: 'scoreboard',
     accent: '#00DC7D',
-    targetTab: 'perfil',
-    actionLabel: 'Ir a Mi Perfil',
+    targetTab: 'retos',
+    actionLabel: 'Ver Retos',
   },
   {
     id: 'step-2',
-    badge: 'PASO 2 DE 4 · RADAR DE RIVALES',
-    title: 'Encuentra oponentes de tu mismo ritmo',
+    badge: 'REGLA 2 DE 4 · PUNTUALIDAD JUSTA',
+    title: 'Aviso ≥ 6 h limpio + 1 Comodín de Imprevisto',
     description:
-      'En Retos → Lanzar Reto filtramos automáticamente a jugadores dentro de tu rango competitivo (±1,200 pts). También puedes pactar partidos amistosos con cualquier amigo.',
-    tip: 'Elige una de las 4 sedes oficiales o escribe cualquier cancha personalizada.',
-    icon: 'challenge',
+      'Si surge un problema y cancelas avisando con al menos 6 h de antelación, tu perfil queda 100% limpio. Para emergencias reales a última hora cuentas con 1 Comodín de Imprevisto por temporada.',
+    tip: 'Nunca mostramos etiquetas negativas; solo destacamos con sello positivo a los jugadores cumplidos.',
+    icon: 'shield',
     accent: '#38BDF8',
     targetTab: 'retos',
     actionLabel: 'Explorar Rivales',
   },
   {
     id: 'step-3',
-    badge: 'PASO 3 DE 4 · PRONÓSTICO Y MARCADOR',
-    title: 'Ves los puntos en juego antes de entrar a cancha',
+    badge: 'REGLA 3 DE 4 · ACTIVIDAD Y ESCUDO DE PAUSA',
+    title: 'Juega al mes o congela tus puntos si viajas',
     description:
-      'Antes de enviar un reto ves exactamente cuánto puedes ganar o cuidar. En cancha, nuestro marcador inteligente cuenta sets, tie-breaks a 7+ y super tie-break a 10+ sin errores.',
-    tip: 'Solo los 2 jugadores del partido o un Juez en Cancha pueden editar el marcador.',
-    icon: 'scoreboard',
+      'Con más de 2,000 pts (o Top 20), cumple 4 partidos al mes (o 2 si hay pocos rivales en tu rango) para evitar -35 pts por inactividad. El piso protector impide que bajes de categoría.',
+    tip: 'Te avisamos desde el día 21. Si te lesionas o viajas, pide tu Escudo de Pausa (30 días) en Perfil.',
+    icon: 'chart',
     accent: '#F59E0B',
-    targetTab: 'retos',
-    actionLabel: 'Ver Cartelera',
+    targetTab: 'perfil',
+    actionLabel: 'Ir a Mi Perfil',
   },
   {
     id: 'step-4',
-    badge: 'PASO 4 DE 4 · GEMAS Y MASTER TOP 8',
-    title: 'Suma Gemas, canjea y presume tus victorias',
+    badge: 'REGLA 4 DE 4 · GEMAS, PRO SHOP Y MASTER TOP 8',
+    title: 'Gana Gemas en cancha y clasifica al Top 8',
     description:
-      'Juega torneos, reporta el clima de tu club (+5 💎), canjea descuentos reales en el Pro Shop o con Coaches (20 💎 = S/ 1.00) y publica tus triunfos en Stories 9:16.',
-    tip: 'Al cierre anual, los 8 primeros de la tabla juegan el Master Top 8 sin costo.',
+      'Cada victoria oficial, racha o reporte de clima en sede (+3 💎) suma Gemas (tope semanal: 25 Estándar / 65 VIP, se reinicia cada lunes). Canjéalas por stock real y taller en el Pro Shop.',
+    tip: 'Al cierre del año, los 8 mejores acumulados juegan el Master Top 8 sin costo de inscripción.',
     icon: 'trophy',
     accent: '#00DC7D',
-    targetTab: 'torneos',
-    actionLabel: 'Empezar a Jugar',
+    targetTab: 'retos',
+    actionLabel: '¡Entendido, a Jugar!',
   },
 ];
 
