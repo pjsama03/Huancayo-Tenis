@@ -9,6 +9,7 @@ import {
 } from './AppIcons';
 import { APP_CONFIG, getCategoryByPoints } from '../data/playersAndClubsData';
 import { buildWhatsappLink, getEffectiveContactPhone, uploadCompressedMedia } from '../utils/cloudService';
+import { CalendarMiniSvg, downloadMatchIcsFile } from './RetosExtraParts';
 
 /* ==========================================================================
    CONSTANTES Y CONTRATO TORNEOS PRO V2 (ALMACENADO EN bracketResults._pro)
@@ -952,6 +953,30 @@ export function TournamentMatchDetailModal({
                 <TTIcon name="whatsapp" size={15} />
                 Coordinar con Rival
               </a>
+            )}
+
+            {isParticipant && match.status !== 'FINISHED' && (
+              <button
+                type="button"
+                className="tt-btn tt-btn-secondary tt-btn-sm"
+                onClick={() => {
+                  triggerHaptic('success');
+                  const targetIso = match.deadlineIso
+                    ? `${match.deadlineIso}T18:00:00-05:00`
+                    : new Date(Date.now() + 86400000).toISOString();
+                  const ok = downloadMatchIcsFile({
+                    uid: `torneo-${tournament.id}-${match.compositeKey}`,
+                    title: `${tournament.shortName}: ${pA.name.split(' ')[0]} vs ${pB.name.split(' ')[0]}`,
+                    location: `${tournament.clubName || 'Sede Torneo'}, Huancayo`,
+                    description: `${match.roundLabel} (${categoryLabel}) · ${fmtInfo.label} · TOTAL TENIS`,
+                    startIso: targetIso,
+                  });
+                  if (ok && onNotify) onNotify('Cruce guardado en tu calendario (.ics).', 'success');
+                }}
+              >
+                <CalendarMiniSvg size={15} />
+                Calendario (.ics)
+              </button>
             )}
 
             {isParticipant && pro.modality === 'FLEXIBLE' && match.status !== 'FINISHED' && (
