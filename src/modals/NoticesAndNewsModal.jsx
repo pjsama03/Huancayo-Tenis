@@ -13,11 +13,16 @@ import {
   getClubById,
 } from '../data/playersAndClubsData';
 import { buildWhatsappLink } from '../utils/cloudService';
+import {
+  OPEN_COURT_MODES,
+  doesOpenSlotMatchPlayer,
+  getActiveOpenCourtSlots,
+} from '../components/RetosExtraParts';
 
 /* ==========================================================================
    ZONA DE EDICIÓN RÁPIDA (FUENTES RSS, MARCADORES PRO Y AVISO DEL CIRCUITO)
-   - Cero noticias inventadas y cero fotos recicladas de la app como prensa.
-   - Marcadores ATP / WTA solo lectura con refresco automático cada 60 s.
+- Cero noticias inventadas y cero fotos recicladas de la app como prensa.
+- Marcadores ATP / WTA solo lectura con refresco automático cada 60 s.
    ========================================================================== */
 export const NOTICES_NEWS_EDITABLE_CONFIG = {
   proScoreRefreshMs: 60000,
@@ -459,6 +464,8 @@ export default function NoticesAndNewsModal({
   challenges = [],
   tournaments = [],
   notices = [],
+  openCourtSlots = [],
+  onOpenOpenCourtBoard,
   onAcceptChallenge,
   onDeclineChallenge,
   onMarkAllRead,
@@ -625,6 +632,28 @@ export default function NoticesAndNewsModal({
         });
     }
 
+    // C2. Cupos de Cancha Abierta filtrados al nivel del jugador (0 spam)
+    getActiveOpenCourtSlots(openCourtSlots)
+      .filter((slot) => doesOpenSlotMatchPlayer(slot, currentUser))
+      .slice(0, 3)
+      .forEach((slot) => {
+        const club = getClubById(clubs, slot.clubId);
+        const modeInfo = OPEN_COURT_MODES[slot.kind] || OPEN_COURT_MODES.SINGLES_FRIENDLY;
+        items.push({
+          id: `noti-oc-${slot.id}`,
+          category: 'CANCHA ABIERTA',
+          unread: !readIds.includes(`noti-oc-${slot.id}`),
+          title: `${slot.creatorName} busca rival · ${modeInfo.label} (${slot.targetLevel})`,
+          subtitle: `${slot.clubName} · ${slot.dateLabel} · ${slot.timeLabel}${
+            slot.note ? ` · "${slot.note}"` : ''
+          }`,
+          timeLabel: 'Cupo libre',
+          logo: club?.logo || ASSETS.logo,
+          type: 'OPEN_COURT',
+          ctaLabel: 'VER CUPO Y JUGAR',
+        });
+      });
+
     // D. Torneos con inscripciones abiertas
     (tournaments || [])
       .filter((t) => t.status === 'OPEN')
@@ -677,7 +706,7 @@ export default function NoticesAndNewsModal({
     });
 
     return items;
-  }, [currentUser?.id, challenges, playersMap, clubs, tournaments, notices, readIds]);
+  }, [currentUser, challenges, playersMap, clubs, tournaments, notices, openCourtSlots, readIds]);
 
   const unreadCount = useMemo(
     () => notificationItems.filter((item) => item.unread).length,
@@ -897,6 +926,22 @@ export default function NoticesAndNewsModal({
                             Declinar
                           </button>
                         </>
+                      )}
+
+                      {item.type === 'OPEN_COURT' && (
+                        <button
+                          type="button"
+                          className="tt-nn-pill-btn is-solid"
+                          onClick={() => {
+                            triggerHaptic('medium');
+                            setReadIds((prev) => [...prev, item.id]);
+                            if (onOpenOpenCourtBoard) onOpenOpenCourtBoard();
+                            else if (onNavigateTab) onNavigateTab('retos');
+                            if (onClose) onClose();
+                          }}
+                        >
+                          {item.ctaLabel || 'VER CUPO'}
+                        </button>
                       )}
 
                       {item.type === 'GO_TO_TAB' && (
