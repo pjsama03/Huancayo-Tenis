@@ -461,6 +461,8 @@ export default function ProShopAndGemsModal({
   gemLedger = [],
   theme = 'dark',
   onProShopRedeem,
+  onSubmitCashbackClaim,
+  onOpenRaffles,
   onProductsUpdated,
   onOpenVipCard,
   onOpenAuth,
@@ -700,6 +702,22 @@ export default function ProShopAndGemsModal({
         ? `• Recompensa publicada: +${rewardGems.toLocaleString('es-PE')} Gemas`
         : '• Recompensa: Según compra verificada',
     ].filter(Boolean);
+
+    if (onSubmitCashbackClaim) {
+      onSubmitCashbackClaim({
+        id: claimCode,
+        playerId: currentUser.id,
+        playerName: currentUser.name,
+        productId: selectedProduct.id,
+        productName: selectedProduct.name,
+        brand: selectedProduct.brand,
+        promoCode: selectedProduct.promoCode || '',
+        orderRef: cleanOrderRef,
+        receiptUrl: cashbackReceiptUrl || '',
+        cashbackGems: rewardGems,
+        createdAt: new Date().toISOString(),
+      });
+    }
 
     window.open(
       buildWhatsappLink(APP_CONFIG.supportWhatsApp, waLines.join('\n')),
@@ -1164,15 +1182,32 @@ export default function ProShopAndGemsModal({
               </button>
             </div>
 
-            {canManageStore && (
-              <button
-                type="button"
-                className="tt-ps-3d-btn is-dark-pill"
-                onClick={openAdminForNew}
-              >
-                + Gestionar Catálogo
-              </button>
-            )}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {onOpenRaffles && (
+                <button
+                  type="button"
+                  className="tt-ps-3d-btn is-gold"
+                  style={{ flex: 1, minHeight: 40, fontSize: '0.76rem' }}
+                  onClick={() => {
+                    triggerHaptic('medium');
+                    onClose?.();
+                    onOpenRaffles();
+                  }}
+                >
+                  🎁 Sorteos Gratis y Exclusivo VIP
+                </button>
+              )}
+              {canManageStore && (
+                <button
+                  type="button"
+                  className="tt-ps-3d-btn is-dark-pill"
+                  style={{ minHeight: 40, fontSize: '0.76rem' }}
+                  onClick={openAdminForNew}
+                >
+                  + Gestionar Catálogo
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -1869,7 +1904,7 @@ export default function ProShopAndGemsModal({
                 <span>TU SALDO DISPONIBLE</span>
                 <strong>{myGems.toLocaleString('es-PE')} 💎</strong>
                 <small>
-                  Puntos de fidelidad sin valor monetario · Canjeables en Stock Propio y Fondos de Perfil
+                  Puntos de fidelidad sin valor monetario · Canjeables en Stock Propio y Sorteos Oficiales
                 </small>
               </div>
 
