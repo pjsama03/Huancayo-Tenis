@@ -74,6 +74,12 @@ import {
   RafflesPlayerModal,
   normalizeRafflesConfig,
 } from './components/RafflesHub';
+import {
+  RAIN_PAUSE_MAX_DAYS,
+  RAIN_PAUSE_MAX_MS,
+  getRainPauseMeta,
+  isMatchRainPausedActive,
+} from './utils/rainShieldAndNative';
 import SplashScreen from './components/SplashScreen';
 import HeaderAndDrawer from './components/HeaderAndDrawer';
 import BottomDock from './components/BottomDock';
@@ -1044,6 +1050,9 @@ export default function App() {
       const nowMs = Date.now();
       const expired = (challengesRef.current || []).filter((c) => {
         if (c.status === 'SCHEDULED' || c.status === 'IN_PLAY') {
+          const rpMeta = getRainPauseMeta(c);
+          if (rpMeta && !rpMeta.expired) return false;
+          if (rpMeta && rpMeta.expired) return true;
           return Engine.isChallengeExpiredWithoutResult(c);
         }
         if (c.status === 'PENDING') {
@@ -2491,6 +2500,326 @@ export default function App() {
     [persistSponsorsMetaPatch, showToast]
   );
 
+  const handleSubmitCashbackClaim = useCallback(
+    async (claimData) => {
+      if (!claimData?.id || !claimData?.playerId) return;
+      const existing = Array.isArray(sponsorsConfigRef.current?.cashbackClaims)
+        ? sponsorsConfigRef.current.cashbackClaims
+        : [];
+      const record = {
+        ...claimData,
+        status: 'PENDING',
+        createdAt: claimData.createdAt || new Date().toISOString(),
+      };
+      await persistSponsorsMetaPatch({
+        cashbackClaims: [record, ...existing].slice(0, 120),
+      });
+
+      const adminIds = playersRef.current
+        .filter((p) => p.isAdmin && p.id !== claimData.playerId)
+        .map((p) => p.id);
+      if (adminIds.length > 0) {
+        sendPushNotification({
+          targetPlayerIds: adminIds,
+          title: '💎 Nuevo reclamo Cashback Pro Shop',
+          message: `${record.playerName} reclamó +${record.cashbackGems || 0} 💎 por ${record.brand} (${record.orderRef || record.id}).`,
+          path: '/',
+        });
+      }
+    },
+    [persistSponsorsMetaPatch]
+  );
+
+  const handleAdminResolveCashbackClaim = useCallback(
+    async (claimId, action, customGems = null) => {
+      const existing = Array.isArray(sponsorsConfigRef.current?.cashbackClaims)
+        ? sponsorsConfigRef.current.cashbackClaims
+        : [];
+      const target = existing.find((c) => c && c.id === claimId);
+      if (!target || target.status !== 'PENDING') return;
+
+      const resolvedGems =
+        action === 'APPROVE'
+          ? Math.max(1, Math.round(Number(customGems ?? target.cashbackGems) || 10))
+          : 0;
+
+      const nextClaims = existing.map((c) =>
+        c.id === claimId
+          ? {
+              ...c,
+              status: action === 'APPROVE' ? 'APPROVED' : 'REJECTED',
+              creditedGems: resolvedGems,
+              resolvedAt: new Date().toISOString(),
+            }
+          : c
+      );
+
+      await persistSponsorsMetaPatch({ cashbackClaims: nextClaims });
+
+      if (action === 'APPROVE') {
+        const player = playersRef.current.find((p) => p.id === target.playerId);
+        if (player) {
+          const updatedPlayer = {
+            ...player,
+            gems: (Number(player.gems) || 0) + resolvedGems,
+          };
+          setPlayers((prev) => prev.map((p) => (p.id === player.id ? updatedPlayer : p)));
+          await upsertCloudPlayer(updatedPlayer).catch(() => {});
+          await appendGemLedger(
+            {
+              type: 'credit',
+              amount: resolvedGems,
+              title: `Cashback Pro Shop: ${target.brand || 'Marca Aliada'}`,
+              detail: `${target.productName || 'Compra verificada'} · ${target.id}`,
+            },
+            player.id
+          );
+          sendPushNotification({
+            targetPlayerIds: resolvePushRecipients([player.id], playersRef.current),
+            title: `💎 ¡+${resolvedGems} Gemas acreditadas por Cashback!`,
+            message: `Validamos tu compra de ${target.productName || target.brand}. Ya puedes ver tus Gemas en tu Bóveda.`,
+            path: '/',
+          });
+        }
+        showToast(`Cashback aprobado: +${resolvedGems} 💎 acreditadas a ${target.playerName}.`, 'success');
+      } else {
+        sendPushNotification({
+          targetPlayerIds: resolvePushRecipients([target.playerId], playersRef.current),
+          title: 'Actualización de reclamo Cashback',
+          message: `No pudimos validar el comprobante ${target.id}. Escríbenos por Soporte si tienes otra captura.`,
+          path: '/',
+        });
+        showToast(`Reclamo ${target.id} rechazado.`, 'info');
+      }
+    },
+    [persistSponsorsMetaPatch, appendGemLedger, showToast]
+  );
+
+  const handleRainShieldAction = useCallback(
+    async (ch, payload = {}) => {
+      if (!requireAuth('usar el Escudo de Lluvia')) return;
+      if (!ch?.id || !currentUser?.id) return;
+
+      const action = payload.action;
+      const rivalId = currentUser.id === ch.playerAId ? ch.playerBId : ch.playerAId;
+      const baseScore = ch.liveScore || Engine.createEmptyLiveScore();
+      const baseMeta = baseScore._meta || {};
+      const nowIso = new Date().toISOString();
+
+      if (action === 'CANCEL_RAIN') {
+        const nextLiveScore = {
+          ...baseScore,
+          _meta: {
+            ...baseMeta,
+            rainRequest: null,
+            rainPause: null,
+            cancelMeta: {
+              cancelledBy: currentUser.id,
+              cancelledByName: currentUser.name,
+              cancelType: 'RAIN_SHIELD',
+              reason: payload.reason || 'Lluvia verificada en sede',
+              source: payload.source || 'VERIFIED',
+              cancelledAt: nowIso,
+            },
+          },
+        };
+        await handleUpdateChallenge(ch.id, {
+          status: 'DECLINED',
+          pendingReschedule: null,
+          liveScore: nextLiveScore,
+        });
+        sendPushNotification({
+          targetPlayerIds: resolvePushRecipients([rivalId], playersRef.current),
+          title: '🌧️ Partido cancelado limpio por lluvia',
+          message: `${currentUser.name} activó el Escudo de Lluvia en ${ch.clubName} (sin penalidad ni gasto de Comodín).`,
+          path: '/',
+        });
+        triggerHaptic('info');
+        showToast('Escudo de Lluvia aplicado: partido cancelado limpio (0 penalidad, 0 Comodín).', 'info');
+        return;
+      }
+
+      if (action === 'REQUEST_RAIN_CONFIRM') {
+        const nextLiveScore = {
+          ...baseScore,
+          _meta: {
+            ...baseMeta,
+            rainRequest: {
+              requestedBy: currentUser.id,
+              requestedByName: currentUser.name,
+              mode: payload.mode || 'CANCEL',
+              note: payload.note || 'Reporta lluvia / cancha mojada',
+              requestedAt: nowIso,
+            },
+          },
+        };
+        await handleUpdateChallenge(ch.id, { liveScore: nextLiveScore });
+        sendPushNotification({
+          targetPlayerIds: resolvePushRecipients([rivalId], playersRef.current),
+          title: '🌧️ Confirmación de lluvia en tu partido',
+          message: `${currentUser.name} indica que llueve en ${ch.clubName}. Entra a Retos para confirmar si llueve o si está seco.`,
+          path: '/',
+        });
+        triggerHaptic('medium');
+        showToast('Solicitud enviada a tu rival para confirmar lluvia en cancha.', 'info');
+        return;
+      }
+
+      if (action === 'RESPOND_RAIN_CONFIRM') {
+        const req = baseMeta.rainRequest;
+        if (!req) return;
+        if (payload.accept) {
+          if (req.mode === 'PAUSE') {
+            const expiresIso = new Date(Date.now() + RAIN_PAUSE_MAX_MS).toISOString();
+            const nextLiveScore = {
+              ...baseScore,
+              _meta: {
+                ...baseMeta,
+                rainRequest: null,
+                rainPause: {
+                  active: true,
+                  pausedBy: currentUser.id,
+                  pausedByName: currentUser.name,
+                  pausedAt: nowIso,
+                  expiresAt: expiresIso,
+                  mutual: true,
+                },
+              },
+            };
+            await handleUpdateChallenge(ch.id, { status: 'SCHEDULED', liveScore: nextLiveScore });
+            sendPushNotification({
+              targetPlayerIds: resolvePushRecipients([req.requestedBy], playersRef.current),
+              title: '🌧️ Pausa por lluvia confirmada (hasta 7 días)',
+              message: `${currentUser.name} confirmó la lluvia. Marcador guardado a libre consideración de ambos.`,
+              path: '/',
+            });
+            showToast(`Marcador guardado por lluvia (hasta ${RAIN_PAUSE_MAX_DAYS} días, sin obligación).`, 'success');
+          } else {
+            const nextLiveScore = {
+              ...baseScore,
+              _meta: {
+                ...baseMeta,
+                rainRequest: null,
+                rainPause: null,
+                cancelMeta: {
+                  cancelledBy: req.requestedBy,
+                  cancelledByName: req.requestedByName,
+                  confirmedBy: currentUser.id,
+                  cancelType: 'RAIN_SHIELD_MUTUAL',
+                  reason: 'Lluvia confirmada por ambos jugadores (sin alterar clima público)',
+                  cancelledAt: nowIso,
+                },
+              },
+            };
+            await handleUpdateChallenge(ch.id, {
+              status: 'DECLINED',
+              pendingReschedule: null,
+              liveScore: nextLiveScore,
+            });
+            sendPushNotification({
+              targetPlayerIds: resolvePushRecipients([req.requestedBy], playersRef.current),
+              title: '🌧️ Lluvia confirmada · Salida limpia',
+              message: `${currentUser.name} confirmó la lluvia en ${ch.clubName}. Partido cerrado sin penalidad.`,
+              path: '/',
+            });
+            showToast('Lluvia confirmada entre ambos: salida 100 % limpia.', 'info');
+          }
+        } else {
+          const nextLiveScore = {
+            ...baseScore,
+            _meta: { ...baseMeta, rainRequest: null },
+          };
+          await handleUpdateChallenge(ch.id, { liveScore: nextLiveScore });
+          sendPushNotification({
+            targetPlayerIds: resolvePushRecipients([req.requestedBy], playersRef.current),
+            title: '☀️ En cancha no llueve · Partido en pie',
+            message: `${currentUser.name} indicó que la sede está seca. El partido en ${ch.clubName} continúa programado.`,
+            path: '/',
+          });
+          showToast('Indicaste que no llueve. El partido sigue en pie.', 'info');
+        }
+        return;
+      }
+
+      if (action === 'CHANGE_VENUE_DRY' && payload.newClubId && payload.newClubName) {
+        const nextLiveScore = {
+          ...baseScore,
+          _meta: { ...baseMeta, rainRequest: null },
+        };
+        await handleUpdateChallenge(ch.id, {
+          clubId: payload.newClubId,
+          clubName: payload.newClubName,
+          liveScore: nextLiveScore,
+        });
+        sendPushNotification({
+          targetPlayerIds: resolvePushRecipients([rivalId], playersRef.current),
+          title: '☀️ Cambio de sede por lluvia',
+          message: `${currentUser.name} movió el partido a ${payload.newClubName} (sede seca disponible hoy).`,
+          path: '/',
+        });
+        triggerHaptic('success');
+        showToast(`Partido trasladado a ${payload.newClubName} sin gastar reprogramaciones.`, 'success');
+        return;
+      }
+
+      if (action === 'PAUSE_RAIN_7D') {
+        const frozenScore = payload.liveScore || baseScore;
+        const expiresIso = new Date(Date.now() + RAIN_PAUSE_MAX_MS).toISOString();
+        const nextLiveScore = {
+          ...frozenScore,
+          _meta: {
+            ...(frozenScore._meta || baseMeta),
+            rainRequest: null,
+            rainPause: {
+              active: true,
+              pausedBy: currentUser.id,
+              pausedByName: currentUser.name,
+              pausedAt: nowIso,
+              expiresAt: expiresIso,
+            },
+          },
+        };
+        await handleUpdateChallenge(ch.id, {
+          status: 'SCHEDULED',
+          liveScore: nextLiveScore,
+        });
+        sendPushNotification({
+          targetPlayerIds: resolvePushRecipients([rivalId], playersRef.current),
+          title: '🌧️ Partido pausado por lluvia (7 días)',
+          message: `${currentUser.name} guardó el marcador actual por lluvia. Ustedes deciden si retomarlo en los próximos 7 días o cerrarlo limpio.`,
+          path: '/',
+        });
+        triggerHaptic('success');
+        showToast('Marcador pausado por lluvia (hasta 7 días, a libre consideración de ambos).', 'success');
+        return;
+      }
+
+      if (action === 'RESUME_RAIN_PAUSE') {
+        const nextScoreBase = payload.resetScore ? Engine.createEmptyLiveScore() : baseScore;
+        const nextLiveScore = {
+          ...nextScoreBase,
+          _meta: {
+            ...(nextScoreBase._meta || {}),
+            rainPause: null,
+            rainRequest: null,
+          },
+        };
+        await handleUpdateChallenge(ch.id, {
+          status: 'IN_PLAY',
+          liveScore: nextLiveScore,
+        });
+        triggerHaptic('success');
+        showToast(
+          payload.resetScore
+            ? 'Partido reiniciado desde 0-0.'
+            : 'Partido retomado desde el marcador guardado.',
+          'success'
+        );
+      }
+    },
+    [requireAuth, currentUser, handleUpdateChallenge, showToast]
+  );
+
   const handleRequestPauseShield = useCallback(
     async ({ playerId, playerName, playerPoints, seasonKey, reason, days = 30 }) => {
       if (!requireAuth('solicitar el Escudo de Pausa')) return;
@@ -2904,6 +3233,31 @@ export default function App() {
           if (rpcRes?.message) {
             showToast(rpcRes.message, awarded > 0 ? 'success' : 'info');
           }
+
+          if (conditionKey === 'lluvia' || conditionKey === 'llovizna') {
+            const clubObj = clubs.find((c) => c.id === clubId);
+            const nowMs = Date.now();
+            const in3hMs = nowMs + 3 * 3600 * 1000;
+            const affectedIds = new Set();
+            (challengesRef.current || []).forEach((ch) => {
+              if (ch.status !== 'SCHEDULED' && ch.status !== 'IN_PLAY') return;
+              if (ch.clubId !== clubId && ch.clubName !== clubObj?.name) return;
+              const rawTs = ch.scheduledIso || ch.scheduledAt;
+              const ts = rawTs ? new Date(rawTs).getTime() : 0;
+              if (ts >= nowMs - 3600 * 1000 && ts <= in3hMs) {
+                if (ch.playerAId && ch.playerAId !== currentUserId) affectedIds.add(ch.playerAId);
+                if (ch.playerBId && ch.playerBId !== currentUserId) affectedIds.add(ch.playerBId);
+              }
+            });
+            if (affectedIds.size > 0) {
+              sendPushNotification({
+                targetPlayerIds: resolvePushRecipients(Array.from(affectedIds), playersRef.current),
+                title: `🌧️ Aviso de lluvia en ${clubObj?.shortName || 'tu sede'}`,
+                message: 'Reportan cancha mojada ahora. Abre Retos para reprogramar limpio o ver otra sede seca.',
+                path: '/',
+              });
+            }
+          }
         } catch (err) {
           console.error('[TOTAL TENIS] Error en reporte de clima:', err);
           const clubObj = clubs.find((c) => c.id === clubId);
@@ -3239,6 +3593,7 @@ export default function App() {
                 onCancelOpenSlot={handleCancelOpenSlot}
                 onClaimOpenSlot={handleClaimOpenSlot}
                 onFairCancelChallenge={handleFairCancelChallenge}
+                onRainShieldAction={handleRainShieldAction}
                 onTrackSponsorImpression={handleTrackSponsorImpression}
                 onTrackSponsorClick={handleTrackSponsorClick}
                 quickChallengeRival={quickChallengeRival}
@@ -3401,6 +3756,7 @@ export default function App() {
             onOpenLegal={(section) => setLegalModal({ open: true, section })}
             onOpenTutorial={() => setTutorialOpen(true)}
             onOpenSupport={() => setSupportModalOpen(true)}
+            onOpenRaffles={() => setRafflesModalOpen(true)}
             onNotify={showToast}
           />
         </div>
@@ -3773,6 +4129,8 @@ export default function App() {
             ledgerDetail: 'Canje en Almacén TOTAL TENIS',
           })
         }
+        onSubmitCashbackClaim={handleSubmitCashbackClaim}
+        onOpenRaffles={() => setRafflesModalOpen(true)}
         onOpenVipCard={() => setVipScaleModal({ open: true, tab: 'vip' })}
         onOpenAuth={openAuthSheet}
         onNotify={showToast}
@@ -3913,6 +4271,8 @@ export default function App() {
         sponsorsConfig={sponsorsConfig}
         pauseRequests={sponsorsConfig?.pauseRequests || []}
         inactivityAppliedMonths={sponsorsConfig?.inactivityAppliedMonths || {}}
+        cashbackClaims={sponsorsConfig?.cashbackClaims || []}
+        onAdminResolveCashbackClaim={handleAdminResolveCashbackClaim}
         onAdminRespondPauseRequest={handleAdminRespondPauseRequest}
         onAdminApplyMonthlyInactivity={handleAdminApplyMonthlyInactivity}
         onUnlockAdminSession={(val) => {
