@@ -293,6 +293,8 @@ export default function AdminSuiteModal({
   sponsorsConfig = null,
   pauseRequests = [],
   inactivityAppliedMonths = {},
+  cashbackClaims = [],
+  onAdminResolveCashbackClaim,
   onAdminRespondPauseRequest,
   onAdminApplyMonthlyInactivity,
   onUnlockAdminSession,
@@ -350,6 +352,8 @@ export default function AdminSuiteModal({
   const [confirmInactivityRun, setConfirmInactivityRun] = useState(false);
   const [isRunningInactivity, setIsRunningInactivity] = useState(false);
   const [pauseBusyId, setPauseBusyId] = useState(null);
+  const [cashbackBusyId, setCashbackBusyId] = useState(null);
+  const [cashbackGemsDraft, setCashbackGemsDraft] = useState({});
 
   const [r2Stats, setR2Stats] = useState({ loading: false, error: '', data: null });
 
@@ -561,6 +565,11 @@ export default function AdminSuiteModal({
   const pendingVipPlayers = useMemo(
     () => (players || []).filter((p) => p.vipStatus === 'PENDING_PAYMENT' && !p.isVip),
     [players]
+  );
+
+  const pendingCashbackClaims = useMemo(
+    () => (cashbackClaims || []).filter((c) => c && c.status === 'PENDING'),
+    [cashbackClaims]
   );
 
   const pendingTournamentRequests = useMemo(() => {
@@ -1299,7 +1308,7 @@ export default function AdminSuiteModal({
                   tab.id === 'disputas'
                     ? activeDisputesCount
                     : tab.id === 'pagos'
-                    ? pendingVipPlayers.length + pendingTournamentRequests.length
+                    ? pendingVipPlayers.length + pendingTournamentRequests.length + pendingCashbackClaims.length
                     : tab.id === 'temporadas'
                     ? pendingPauseRequests.length
                     : 0;
@@ -1397,6 +1406,125 @@ export default function AdminSuiteModal({
                           </button>
                         </div>
                       ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="tt-adm-panel is-highlight">
+                  <span className="tt-adm-kicker">
+                    RECLAMOS CASHBACK EN GEMAS · MARCAS ALIADAS ({pendingCashbackClaims.length})
+                  </span>
+                  {pendingCashbackClaims.length === 0 ? (
+                    <p className="tt-adm-empty">
+                      No hay solicitudes pendientes de Cashback en Gemas.
+                    </p>
+                  ) : (
+                    <div className="tt-adm-list">
+                      {pendingCashbackClaims.map((claim) => {
+                        const draftVal =
+                          cashbackGemsDraft[claim.id] !== undefined
+                            ? cashbackGemsDraft[claim.id]
+                            : String(Number(claim.cashbackGems) || 25);
+                        const gemsNum = Math.max(1, Math.round(Number(draftVal) || 0));
+                        const isBusy = cashbackBusyId === claim.id;
+
+                        return (
+                          <div key={claim.id} className="tt-adm-account-card">
+                            <div
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'flex-start',
+                                gap: 8,
+                              }}
+                            >
+                              <div style={{ minWidth: 0 }}>
+                                <strong>
+                                  {claim.playerName} · {claim.id}
+                                </strong>
+                                <small>
+                                  {claim.brand} — {claim.productName}
+                                </small>
+                                <small>
+                                  {claim.orderRef ? `Pedido/Boleta: ${claim.orderRef}` : 'Sin ref. escrita'}
+                                  {claim.promoCode ? ` · Código: ${claim.promoCode}` : ''}
+                                </small>
+                              </div>
+                              {claim.receiptUrl && (
+                                <a
+                                  href={claim.receiptUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="tt-adm-chip"
+                                  style={{ textDecoration: 'none', flexShrink: 0 }}
+                                >
+                                  Ver boleta ↗
+                                </a>
+                              )}
+                            </div>
+
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 7,
+                                flexWrap: 'wrap',
+                              }}
+                            >
+                              <input
+                                type="number"
+                                min={1}
+                                max={2000}
+                                className="tt-adm-input"
+                                style={{ width: 92, minHeight: 36 }}
+                                value={draftVal}
+                                aria-label="Gemas a acreditar"
+                                onChange={(e) =>
+                                  setCashbackGemsDraft((prev) => ({
+                                    ...prev,
+                                    [claim.id]: e.target.value,
+                                  }))
+                                }
+                              />
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                className="tt-adm-btn-emerald is-sm"
+                                style={{ flex: 1 }}
+                                onClick={async () => {
+                                  if (!onAdminResolveCashbackClaim) return;
+                                  setCashbackBusyId(claim.id);
+                                  try {
+                                    await onAdminResolveCashbackClaim(claim.id, 'APPROVE', gemsNum);
+                                    triggerHaptic('success');
+                                  } finally {
+                                    setCashbackBusyId(null);
+                                  }
+                                }}
+                              >
+                                {isBusy ? 'Acreditando...' : `Aprobar +${gemsNum} 💎`}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                className="tt-adm-chip is-danger"
+                                onClick={async () => {
+                                  if (!onAdminResolveCashbackClaim) return;
+                                  setCashbackBusyId(claim.id);
+                                  try {
+                                    await onAdminResolveCashbackClaim(claim.id, 'REJECT', 0);
+                                    triggerHaptic('info');
+                                  } finally {
+                                    setCashbackBusyId(null);
+                                  }
+                                }}
+                              >
+                                Rechazar
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
