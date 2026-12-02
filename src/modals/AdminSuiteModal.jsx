@@ -14,6 +14,7 @@ import {
   getCategoryFloorPoints,
 } from '../utils/cloudService';
 import { AdminSponsorsManager } from '../components/SponsorPlacements';
+import { AdminRafflesManager } from '../components/RafflesHub';
 import AdminDisputesPanel from '../components/AdminDisputesPanel';
 import {
   computeMonthlyActivityStatus,
@@ -41,6 +42,7 @@ const ADMIN_TABS = [
   { id: 'temporadas', label: 'Temporadas' },
   { id: 'clubshop', label: 'Club & Shop' },
   { id: 'sponsors', label: 'Sponsors' },
+  { id: 'sorteos', label: 'Sorteos' },
   { id: 'reclamaciones', label: 'Libro Rec.' },
   { id: 'respaldo', label: 'Respaldo' },
 ];
@@ -306,6 +308,8 @@ export default function AdminSuiteModal({
   onAdminResolveDispute,
   onAdminToggleClubActive,
   onAdminSaveSponsors,
+  onAdminSaveRaffles,
+  onAdminRunRaffleDraw,
   onPreviewSponsorInterstitial,
   onAdminPurgeArchivedMatches,
   onNotify,
@@ -2353,6 +2357,17 @@ export default function AdminSuiteModal({
                     onPreviewSponsorInterstitial(campaign);
                   }
                 }}
+                onNotify={onNotify}
+              />
+            )}
+
+            {/* 6B. GESTOR DE SORTEOS GRATIS Y EXCLUSIVO VIP */}
+            {activeTab === 'sorteos' && (
+              <AdminRafflesManager
+                rafflesConfig={sponsorsConfig?.rafflesConfig || null}
+                players={players}
+                onSaveRaffles={onAdminSaveRaffles}
+                onRunRaffleDraw={onAdminRunRaffleDraw}
                 onNotify={onNotify}
               />
             )}
