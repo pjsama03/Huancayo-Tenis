@@ -8,6 +8,7 @@ import {
 } from './AppIcons';
 import { APP_CONFIG } from '../data/playersAndClubsData';
 import { buildWhatsAppLink } from '../utils/tenisEngine';
+import { shareNativeOrCopy } from '../utils/rainShieldAndNative';
 
 /* ==========================================================================
    ZONA DE EDICIÓN RÁPIDA (REDES SOCIALES, BRANDING Y ENLACES DEL FOOTER)
@@ -20,7 +21,7 @@ export const SOCIAL_LINKS_CONFIG = [
   {
     id: 'instagram',
     name: 'Instagram',
-    url: 'https://www.instagram.com/',
+    url: 'https://www.instagram.com/total_tenis.pe/',
   },
   {
     id: 'tiktok',
@@ -30,7 +31,7 @@ export const SOCIAL_LINKS_CONFIG = [
   {
     id: 'facebook',
     name: 'Facebook',
-    url: 'https://www.facebook.com/',
+    url: 'https://www.facebook.com/share/1CTe2wTkc4/?mibextid=wwXIfr',
   },
   {
     id: 'youtube',
@@ -128,6 +129,7 @@ export default function InstitutionalFooter({
   onOpenLegal,
   onOpenTutorial,
   onOpenSupport,
+  onOpenRaffles,
   onNotify,
 }) {
   const [showPwaGuide, setShowPwaGuide] = useState(false);
@@ -176,6 +178,23 @@ export default function InstitutionalFooter({
                   }}
                 >
                   iPhone / Android PWA
+                </button>
+                <button
+                  type="button"
+                  className="tt-if-share-badge"
+                  onClick={async () => {
+                    triggerHaptic('medium');
+                    const res = await shareNativeOrCopy({
+                      title: 'TOTAL TENIS · Circuito Oficial',
+                      text: 'Únete al circuito oficial de tenis en Huancayo: ranking en vivo, retos, torneos y clima de sedes.',
+                      url: typeof window !== 'undefined' ? window.location.origin : 'https://huancayo-tenis.vercel.app',
+                    });
+                    if (res.ok && res.method === 'clipboard' && onNotify) {
+                      onNotify('Enlace de TOTAL TENIS copiado para compartir.', 'success');
+                    }
+                  }}
+                >
+                  Compartir App ↗
                 </button>
               </div>
             </div>
@@ -334,6 +353,19 @@ export default function InstitutionalFooter({
                     Tienda Oficial Pro Shop
                   </button>
                 </li>
+                {onOpenRaffles && (
+                  <li>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        onOpenRaffles();
+                      }}
+                    >
+                      🎁 Sorteos Gratis y VIP
+                    </button>
+                  </li>
+                )}
               </ul>
             </div>
           </div>
@@ -503,6 +535,20 @@ export default function InstitutionalFooter({
           color: #007542;
           font-size: 0.66rem;
           font-weight: 900;
+        }
+        .tt-if-share-badge {
+          padding: 4px 10px;
+          border-radius: 999px;
+          background: #23083C;
+          border: 1px solid #23083C;
+          color: #FFFFFF;
+          font-size: 0.66rem;
+          font-weight: 900;
+          cursor: pointer;
+          transition: transform 110ms ease;
+        }
+        .tt-if-share-badge:active {
+          transform: scale(0.95);
         }
 
         .tt-if-socials-row {
