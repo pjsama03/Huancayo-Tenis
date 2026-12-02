@@ -37,19 +37,23 @@ const PROFILE_SCENARIOS = [
   {
     id: 'default',
     name: 'Estadio TOTAL TENIS',
-    subtitle: 'Incluido',
+    subtitle: 'Incluido desde el inicio',
     imageDark: '/assets/perfil-bg-purpura-oscuro.jpg',
     imageLight: '/assets/perfil-bg-marfil-claro.jpg',
     gemsCost: 0,
+    unlockMode: 'FREE',
+    unlockHint: 'Incluido · 0 💎',
     accent: '#00DC7D',
   },
   {
     id: 'arcilla',
     name: 'Tierra Batida',
-    subtitle: 'Polvo de ladrillo',
+    subtitle: 'Regalo de bienvenida',
     imageDark: '/assets/perfil-bg-arcilla.jpg',
     imageLight: '/assets/perfil-bg-arcilla.jpg',
-    gemsCost: 60,
+    gemsCost: 0,
+    unlockMode: 'FREE',
+    unlockHint: 'Incluido · 0 💎',
     accent: '#DE8566',
   },
   {
@@ -58,7 +62,9 @@ const PROFILE_SCENARIOS = [
     subtitle: 'Pasto esmeralda',
     imageDark: '/assets/perfil-bg-cesped.jpg',
     imageLight: '/assets/perfil-bg-cesped.jpg',
-    gemsCost: 80,
+    gemsCost: 0,
+    unlockMode: 'MATCHES_5',
+    unlockHint: 'Completa tus 5 partidos de calibración',
     accent: '#00DC7D',
   },
   {
@@ -67,7 +73,9 @@ const PROFILE_SCENARIOS = [
     subtitle: 'Azul cobalto',
     imageDark: '/assets/perfil-bg-dura.jpg',
     imageLight: '/assets/perfil-bg-dura.jpg',
-    gemsCost: 80,
+    gemsCost: 0,
+    unlockMode: 'WINS_3',
+    unlockHint: 'Gana 3 partidos oficiales o racha de 3',
     accent: '#38BDF8',
   },
   {
@@ -76,10 +84,51 @@ const PROFILE_SCENARIOS = [
     subtitle: 'Esmeralda y oro',
     imageDark: '/assets/perfil-bg-finals.jpg',
     imageLight: '/assets/perfil-bg-finals.jpg',
-    gemsCost: 120,
+    gemsCost: 0,
+    unlockMode: 'ELITE_OR_10',
+    unlockHint: 'Llega a 5ª A (2,000+ pts), Top 8 o 10 PJ',
     accent: '#E5C16C',
   },
 ];
+
+function evaluateScenarioProgress(scenario, profile, officialMatchesPlayed, officialRank) {
+  const legacyOwned = Array.isArray(profile?.unlockedScenarios) && profile.unlockedScenarios.includes(scenario.id);
+  const wins = Number(profile?.wins) || 0;
+  const streak = Number(profile?.streak) || 0;
+  const pts = Number(profile?.points) || 0;
+
+  if (scenario.unlockMode === 'FREE' || legacyOwned) {
+    return { unlocked: true, pct: 100, progressLabel: 'Desbloqueado ✓' };
+  }
+  if (scenario.unlockMode === 'MATCHES_5') {
+    const cur = Math.min(5, officialMatchesPlayed);
+    const unlocked = cur >= 5;
+    return {
+      unlocked,
+      pct: Math.round((cur / 5) * 100),
+      progressLabel: unlocked ? 'Desbloqueado ✓' : `${cur}/5 partidos`,
+    };
+  }
+  if (scenario.unlockMode === 'WINS_3') {
+    const cur = Math.min(3, Math.max(wins, streak));
+    const unlocked = cur >= 3;
+    return {
+      unlocked,
+      pct: Math.round((cur / 3) * 100),
+      progressLabel: unlocked ? 'Desbloqueado ✓' : `${cur}/3 victorias`,
+    };
+  }
+  if (scenario.unlockMode === 'ELITE_OR_10') {
+    const unlocked = pts >= 2000 || officialMatchesPlayed >= 10 || (officialRank && officialRank <= 8);
+    const cur = Math.min(10, officialMatchesPlayed);
+    return {
+      unlocked,
+      pct: unlocked ? 100 : Math.max(Math.round((cur / 10) * 100), Math.round((pts / 2000) * 100)),
+      progressLabel: unlocked ? 'Desbloqueado ✓' : `${cur}/10 PJ o 2,000 pts`,
+    };
+  }
+  return { unlocked: false, pct: 0, progressLabel: scenario.unlockHint || 'Bloqueado' };
+}
 
 const STROKE_OPTIONS = [
   'Derecha (Forehand)',
@@ -154,6 +203,7 @@ export default function PerfilView({
   activeTutorParent = null,
   pauseRequests = [],
   onRequestPauseShield,
+  onOpenRaffles,
   onUpdateProfile,
   onUnlockScenario,
   onOpenVipCard,
@@ -379,7 +429,13 @@ export default function PerfilView({
       ? Number(profile.calibrationPlayed)
       : (Number(profile.wins) || 0) + (Number(profile.losses) || 0);
   const isCalibrating = !profile.isTutorOnly && calibPlayed < ELO_CONFIG.CALIBRATION_MATCHES;
-  const ownedScenarios = Array.from(new Set(['default', ...(profile.unlockedScenarios || [])]));
+  const scenarioProgressMap = PROFILE_SCENARIOS.reduce((acc, sc) => {
+    acc[sc.id] = evaluateScenarioProgress(sc, profile, officialMatchesPlayed, officialRank);
+    return acc;
+  }, {});
+  const ownedScenarios = PROFILE_SCENARIOS.filter((sc) => scenarioProgressMap[sc.id]?.unlocked).map(
+    (sc) => sc.id
+  );
   const activeScenario =
     PROFILE_SCENARIOS.find((s) => s.id === (profile.scenarioId || 'default')) ||
     PROFILE_SCENARIOS[0];
@@ -435,21 +491,16 @@ export default function PerfilView({
   const handleSavePhotoStudio = async () => {
     if (!isOwnProfile || isSavingPhoto) return;
     const scenarioObj = PROFILE_SCENARIOS.find((s) => s.id === draftScenarioId);
-    if (scenarioObj && !ownedScenarios.includes(draftScenarioId)) {
-      const myGems = Number(profile.gems) || 0;
-      if (myGems < scenarioObj.gemsCost) {
-        triggerHaptic('warning');
-        if (onNotify) {
-          onNotify(
-            `Necesitas ${scenarioObj.gemsCost} 💎 para "${scenarioObj.name}" (tienes ${myGems} 💎).`,
-            'warning'
-          );
-        }
-        return;
+    const scenProg = scenarioObj ? scenarioProgressMap[scenarioObj.id] : null;
+    if (scenarioObj && !scenProg?.unlocked) {
+      triggerHaptic('warning');
+      if (onNotify) {
+        onNotify(
+          `Este fondo se desbloquea jugando (0 💎): ${scenarioObj.unlockHint}.`,
+          'info'
+        );
       }
-      if (onUnlockScenario) {
-        onUnlockScenario({ scenarioId: scenarioObj.id, gemsCost: scenarioObj.gemsCost });
-      }
+      return;
     }
 
     setIsSavingPhoto(true);
@@ -991,20 +1042,34 @@ export default function PerfilView({
                   </span>
                 </div>
 
-                <button
-                  type="button"
-                  className="tt-pf-pause-link"
-                  onClick={() => {
-                    triggerHaptic('light');
-                    setIsPauseModalOpen(true);
-                  }}
-                >
-                  {profile.isPaused
-                    ? 'Escudo activo ✓'
-                    : myPauseRequestThisSeason?.status === 'PENDING'
-                    ? 'Pausa en revisión ⏳'
-                    : 'Escudo de Pausa (30d)'}
-                </button>
+                <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
+                  {onOpenRaffles && (
+                    <button
+                      type="button"
+                      className="tt-pf-raffle-link"
+                      onClick={() => {
+                        triggerHaptic('medium');
+                        onOpenRaffles();
+                      }}
+                    >
+                      🎁 Sorteos
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="tt-pf-pause-link"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setIsPauseModalOpen(true);
+                    }}
+                  >
+                    {profile.isPaused
+                      ? 'Escudo activo ✓'
+                      : myPauseRequestThisSeason?.status === 'PENDING'
+                      ? 'Pausa en revisión ⏳'
+                      : 'Escudo de Pausa (30d)'}
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -1321,29 +1386,53 @@ export default function PerfilView({
           </div>
 
           <span className="tt-pf-kicker">
-            ESCENARIOS DE PORTADA (TU SALDO: {Number(profile.gems || 0).toLocaleString('es-PE')} 💎)
+            FONDOS DE PORTADA POR PROGRESO (0 💎 · {ownedScenarios.length}/{PROFILE_SCENARIOS.length} DESBLOQUEADOS)
           </span>
           <div className="tt-pf-scen-grid">
             {PROFILE_SCENARIOS.map((sc) => {
-              const owned = ownedScenarios.includes(sc.id);
+              const prog = scenarioProgressMap[sc.id] || { unlocked: false, pct: 0, progressLabel: '' };
+              const owned = prog.unlocked;
               const active = draftScenarioId === sc.id;
               return (
                 <button
                   key={sc.id}
                   type="button"
-                  className={`tt-pf-scen-tile ${active ? 'is-on' : ''}`}
+                  className={`tt-pf-scen-tile ${active ? 'is-on' : ''} ${!owned ? 'is-locked' : ''}`}
                   onClick={() => {
+                    if (!owned) {
+                      triggerHaptic('warning');
+                      if (onNotify) {
+                        onNotify(`Desbloquea "${sc.name}" jugando (0 💎): ${sc.unlockHint}.`, 'info');
+                      }
+                      return;
+                    }
                     triggerHaptic('light');
                     setDraftScenarioId(sc.id);
                   }}
                 >
-                  <SmartImage
-                    src={isLight ? sc.imageLight : sc.imageDark}
-                    alt={sc.name}
-                    style={{ width: '100%', height: 56, objectFit: 'cover', borderRadius: 10 }}
-                  />
+                  <div style={{ position: 'relative', width: '100%' }}>
+                    <SmartImage
+                      src={isLight ? sc.imageLight : sc.imageDark}
+                      alt={sc.name}
+                      style={{
+                        width: '100%',
+                        height: 56,
+                        objectFit: 'cover',
+                        borderRadius: 10,
+                        filter: owned ? 'none' : 'grayscale(0.55) brightness(0.75)',
+                      }}
+                    />
+                    {!owned && <span className="tt-pf-scen-lock">🔒 0 💎</span>}
+                  </div>
                   <strong>{sc.name}</strong>
-                  <small>{owned ? 'Tuyo ✓' : `${sc.gemsCost} 💎`}</small>
+                  <small className={!owned ? 'is-req' : ''}>
+                    {owned ? prog.progressLabel : sc.unlockHint}
+                  </small>
+                  {!owned && (
+                    <div className="tt-pf-scen-bar">
+                      <div style={{ width: `${Math.max(8, prog.pct)}%` }} />
+                    </div>
+                  )}
                 </button>
               );
             })}
@@ -2828,6 +2917,63 @@ export default function PerfilView({
           background: #E7FBF1;
           border-color: #00A85B;
           color: #065F46;
+        }
+        .tt-pf-raffle-link {
+          padding: 4px 10px;
+          border-radius: 999px;
+          background: rgba(229, 193, 108, 0.2);
+          border: 1px solid rgba(229, 193, 108, 0.52);
+          color: #F6E2A8;
+          font-size: 0.67rem;
+          font-weight: 900;
+          cursor: pointer;
+          transition: transform 110ms ease;
+        }
+        .tt-pf-raffle-link:active {
+          transform: scale(0.95);
+        }
+        .tt-perfil-view.is-light .tt-pf-raffle-link {
+          background: #FCF2D6;
+          border-color: rgba(180, 126, 22, 0.5);
+          color: #7A4F05;
+        }
+        .tt-pf-scen-tile.is-locked {
+          opacity: 0.84;
+          border-style: dashed;
+        }
+        .tt-pf-scen-tile small.is-req {
+          color: #F6E2A8;
+          font-weight: 700;
+          line-height: 1.25;
+        }
+        .tt-pf-modal-stack.is-light .tt-pf-scen-tile small.is-req {
+          color: #7A4F05;
+        }
+        .tt-pf-scen-lock {
+          position: absolute;
+          top: 5px;
+          right: 5px;
+          padding: 2px 6px;
+          border-radius: 999px;
+          background: rgba(14, 3, 27, 0.84);
+          color: #F6E2A8;
+          font-size: 0.58rem;
+          font-weight: 900;
+        }
+        .tt-pf-scen-bar {
+          width: 100%;
+          height: 5px;
+          border-radius: 999px;
+          background: rgba(255, 255, 255, 0.14);
+          overflow: hidden;
+        }
+        .tt-pf-modal-stack.is-light .tt-pf-scen-bar {
+          background: #E4DCF2;
+        }
+        .tt-pf-scen-bar > div {
+          height: 100%;
+          border-radius: 999px;
+          background: linear-gradient(90deg, #00DC7D 0%, #E5C16C 100%);
         }
       `}</style>
     </section>
