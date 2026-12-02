@@ -15,6 +15,10 @@ import {
 } from '../utils/cloudService';
 import { AdminSponsorsManager } from '../components/SponsorPlacements';
 import AdminDisputesPanel from '../components/AdminDisputesPanel';
+import {
+  computeMonthlyActivityStatus,
+  getPeruDateParts,
+} from '../utils/circuitLogicGuards';
 
 /* ==========================================================================
    CONFIGURACIÓN DEL PANEL ADMIN (SIN PIN EN FRONTEND · SE VALIDA EN SERVIDOR)
@@ -285,6 +289,10 @@ export default function AdminSuiteModal({
   complaints = [],
   seasonSnapshots = null,
   sponsorsConfig = null,
+  pauseRequests = [],
+  inactivityAppliedMonths = {},
+  onAdminRespondPauseRequest,
+  onAdminApplyMonthlyInactivity,
   onUnlockAdminSession,
   onSwitchSandboxUser,
   onAdminUpdatePlayer,
@@ -335,6 +343,9 @@ export default function AdminSuiteModal({
   const [confirmFloorReset, setConfirmFloorReset] = useState(false);
   const [confirmClearSnap, setConfirmClearSnap] = useState(false);
   const [isResettingPoints, setIsResettingPoints] = useState(false);
+  const [confirmInactivityRun, setConfirmInactivityRun] = useState(false);
+  const [isRunningInactivity, setIsRunningInactivity] = useState(false);
+  const [pauseBusyId, setPauseBusyId] = useState(null);
 
   const [r2Stats, setR2Stats] = useState({ loading: false, error: '', data: null });
 
@@ -461,6 +472,7 @@ export default function AdminSuiteModal({
     setPinError('');
     setConfirmFloorReset(false);
     setConfirmClearSnap(false);
+    setConfirmInactivityRun(false);
     setConfirmPurgeDemo(false);
     setConfirmDeleteId(null);
     setConfirmOrphanAuthId(null);
@@ -567,6 +579,63 @@ export default function AdminSuiteModal({
     () => (challenges || []).filter((c) => c.status === 'SCORE_PROPOSED').length,
     [challenges]
   );
+
+  const pendingPauseRequests = useMemo(
+    () => (pauseRequests || []).filter((r) => r && r.status === 'PENDING'),
+    [pauseRequests]
+  );
+
+  const activePauseShields = useMemo(
+    () =>
+      (pauseRequests || []).filter((r) => {
+        if (!r || r.status !== 'APPROVED') return false;
+        const pl = playersMap[r.playerId];
+        return Boolean(pl?.isPaused);
+      }),
+    [pauseRequests, playersMap]
+  );
+
+  const monthlyInactivityAudit = useMemo(() => {
+    const parts = getPeruDateParts(new Date());
+    const affected = [];
+    const exemptAntiDodge = [];
+    let pausedCount = 0;
+
+    (players || []).forEach((p) => {
+      if (!p || p.isTutorOnly) return;
+      if (p.isPaused) {
+        pausedCount += 1;
+        return;
+      }
+      const st = computeMonthlyActivityStatus(p, players, challenges);
+      if (st.antiDodgeExempt) {
+        exemptAntiDodge.push({ player: p, status: st });
+      } else if (st.projectedPenalty > 0) {
+        const currentPts = Number(p.points) || 0;
+        const newPoints = Math.max(st.floorPoints, currentPts - st.projectedPenalty);
+        affected.push({
+          player: p,
+          penalty: st.projectedPenalty,
+          newPoints,
+          floorPoints: st.floorPoints,
+          playedThisMonth: st.playedThisMonth,
+          quota: st.quota,
+          monthKey: parts.monthKey,
+        });
+      }
+    });
+
+    affected.sort((a, b) => (Number(b.player.points) || 0) - (Number(a.player.points) || 0));
+    const appliedMeta = inactivityAppliedMonths?.[parts.monthKey] || null;
+    return {
+      monthKey: parts.monthKey,
+      dayOfMonth: parts.day,
+      affected,
+      exemptAntiDodge,
+      pausedCount,
+      appliedMeta,
+    };
+  }, [players, challenges, inactivityAppliedMonths]);
 
   const filteredAccounts = useMemo(() => {
     const q = accountSearch.trim().toLowerCase();
@@ -963,6 +1032,57 @@ export default function AdminSuiteModal({
     }
   };
 
+  const handlePauseRequestAction = async (req, action) => {
+    if (!req?.id || pauseBusyId) return;
+    setPauseBusyId(`${req.id}-${action}`);
+    try {
+      if (onAdminRespondPauseRequest) {
+        await onAdminRespondPauseRequest(req.id, action);
+      } else if (action === 'APPROVE' && onAdminUpdatePlayer) {
+        await onAdminUpdatePlayer(req.playerId, { isPaused: true });
+      } else if (action === 'REACTIVATE' && onAdminUpdatePlayer) {
+        await onAdminUpdatePlayer(req.playerId, { isPaused: false });
+      }
+      triggerHaptic('success');
+    } finally {
+      setPauseBusyId(null);
+    }
+  };
+
+  const handleApplyMonthlyInactivityClick = async () => {
+    if (isRunningInactivity) return;
+    if (monthlyInactivityAudit.appliedMeta) {
+      triggerHaptic('info');
+      if (onNotify) {
+        onNotify(`El cierre de inactividad de ${monthlyInactivityAudit.monthKey} ya fue aplicado.`, 'info');
+      }
+      return;
+    }
+    if (monthlyInactivityAudit.affected.length === 0) {
+      triggerHaptic('info');
+      if (onNotify) onNotify('Todos los jugadores están al día o protegidos este mes.', 'info');
+      return;
+    }
+    if (!confirmInactivityRun) {
+      triggerHaptic('warning');
+      setConfirmInactivityRun(true);
+      return;
+    }
+    setConfirmInactivityRun(false);
+    setIsRunningInactivity(true);
+    try {
+      if (onAdminApplyMonthlyInactivity) {
+        await onAdminApplyMonthlyInactivity({
+          monthKey: monthlyInactivityAudit.monthKey,
+          candidates: monthlyInactivityAudit.affected,
+        });
+      }
+      triggerHaptic('success');
+    } finally {
+      setIsRunningInactivity(false);
+    }
+  };
+
   const handleCreateCustomTournament = (e) => {
     e.preventDefault();
     if (ntName.trim().length < 4) return;
@@ -1176,6 +1296,8 @@ export default function AdminSuiteModal({
                     ? activeDisputesCount
                     : tab.id === 'pagos'
                     ? pendingVipPlayers.length + pendingTournamentRequests.length
+                    : tab.id === 'temporadas'
+                    ? pendingPauseRequests.length
                     : 0;
                 return (
                   <button
@@ -1880,6 +2002,156 @@ export default function AdminSuiteModal({
                       {confirmClearSnap
                         ? `Confirmar limpiar foto T${seasonSnapshots?.currentSeason || 4}`
                         : `Limpiar foto T${seasonSnapshots?.currentSeason || 4}`}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="tt-adm-panel is-highlight tt-adm-form-stack">
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span className="tt-adm-kicker" style={{ margin: 0 }}>
+                      ACTIVIDAD MENSUAL & ESCUDOS DE PAUSA (30 DÍAS)
+                    </span>
+                    <span className="tt-adm-tag-sky">
+                      Mes {monthlyInactivityAudit.monthKey} · Día {monthlyInactivityAudit.dayOfMonth}
+                    </span>
+                  </div>
+
+                  {/* A. Solicitudes de Escudo de Pausa */}
+                  <div className="tt-adm-subbox">
+                    <div className="tt-adm-subbox-head">
+                      <strong>Solicitudes de Escudo de Pausa ({pendingPauseRequests.length})</strong>
+                      <small>{activePauseShields.length} activos ahora</small>
+                    </div>
+
+                    {pendingPauseRequests.length === 0 ? (
+                      <p className="tt-adm-empty">
+                        No hay solicitudes pendientes de Escudo de Pausa.
+                      </p>
+                    ) : (
+                      <div className="tt-adm-list">
+                        {pendingPauseRequests.map((req) => (
+                          <div key={req.id} className="tt-adm-row">
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <strong>
+                                {req.playerName} ({Number(req.playerPoints || 0)} pts)
+                              </strong>
+                              <small>
+                                {req.reason} · {req.days || 30} días
+                              </small>
+                            </div>
+                            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                              <button
+                                type="button"
+                                disabled={Boolean(pauseBusyId)}
+                                className="tt-adm-chip is-emerald"
+                                onClick={() => handlePauseRequestAction(req, 'APPROVE')}
+                              >
+                                Aprobar 30d
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(pauseBusyId)}
+                                className="tt-adm-chip is-danger"
+                                onClick={() => handlePauseRequestAction(req, 'REJECT')}
+                              >
+                                Rechazar
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {activePauseShields.length > 0 && (
+                      <div className="tt-adm-list" style={{ marginTop: 8 }}>
+                        {activePauseShields.map((req) => (
+                          <div key={`act-${req.id}`} className="tt-adm-row">
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <strong>🛡 {req.playerName} · En Pausa</strong>
+                              <small>{req.reason}</small>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={Boolean(pauseBusyId)}
+                              className="tt-adm-chip is-gold"
+                              onClick={() => handlePauseRequestAction(req, 'REACTIVATE')}
+                            >
+                              Reactivar
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* B. Cierre Mensual de Inactividad (-35 pts con Piso Protector) */}
+                  <div className="tt-adm-subbox">
+                    <div className="tt-adm-subbox-head">
+                      <strong>Cierre Mensual de Inactividad (-35 pts · &gt;2,000 o Top 20)</strong>
+                      <small>
+                        {monthlyInactivityAudit.affected.length} afectados ·{' '}
+                        {monthlyInactivityAudit.exemptAntiDodge.length} anti-esquive ·{' '}
+                        {monthlyInactivityAudit.pausedCount} pausados
+                      </small>
+                    </div>
+
+                    {monthlyInactivityAudit.appliedMeta ? (
+                      <p className="tt-adm-subcopy" style={{ color: '#86F7C3' }}>
+                        ✓ Cierre de {monthlyInactivityAudit.monthKey} ya aplicado (
+                        {monthlyInactivityAudit.appliedMeta.count || 0} jugadores ajustados con piso
+                        protector).
+                      </p>
+                    ) : monthlyInactivityAudit.affected.length === 0 ? (
+                      <p className="tt-adm-empty">
+                        Ningún jugador cumple criterio de descuento por inactividad este mes.
+                      </p>
+                    ) : (
+                      <div className="tt-adm-inact-preview">
+                        {monthlyInactivityAudit.affected.slice(0, 8).map((item) => (
+                          <div key={item.player.id} className="tt-adm-inact-row">
+                            <span>
+                              <b>{item.player.name}</b> ({item.playedThisMonth}/{item.quota} PJ)
+                            </span>
+                            <strong>
+                              {Number(item.player.points || 0)} → {item.newPoints} pts (-{item.penalty})
+                            </strong>
+                          </div>
+                        ))}
+                        {monthlyInactivityAudit.affected.length > 8 && (
+                          <small style={{ opacity: 0.78 }}>
+                            + {monthlyInactivityAudit.affected.length - 8} jugador(es) más en la
+                            lista...
+                          </small>
+                        )}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={
+                        isRunningInactivity ||
+                        Boolean(monthlyInactivityAudit.appliedMeta) ||
+                        monthlyInactivityAudit.affected.length === 0
+                      }
+                      className="tt-adm-btn-danger"
+                      style={{ width: '100%', marginTop: 6 }}
+                      onClick={handleApplyMonthlyInactivityClick}
+                    >
+                      {isRunningInactivity
+                        ? 'Aplicando ajuste mensual...'
+                        : monthlyInactivityAudit.appliedMeta
+                        ? `✓ Cierre ${monthlyInactivityAudit.monthKey} Ya Aplicado`
+                        : confirmInactivityRun
+                        ? `Confirmar: descontar -35 pts (con piso) a ${monthlyInactivityAudit.affected.length} jugadores`
+                        : `Ejecutar Cierre Mensual (${monthlyInactivityAudit.affected.length} jugadores)`}
                     </button>
                   </div>
                 </div>
@@ -2951,6 +3223,52 @@ export default function AdminSuiteModal({
         }
         .tt-adm-bar > div.is-danger {
           background: linear-gradient(90deg, #F87171 0%, #DC2626 100%);
+        }
+        .tt-adm-subbox {
+          padding: 11px;
+          border-radius: 14px;
+          background: rgba(14, 3, 27, 0.56);
+          border: 1px solid rgba(255, 255, 255, 0.12);
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+        .tt-adm-subbox-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+        .tt-adm-subbox-head strong {
+          font-size: 0.77rem;
+          color: #FAF9F5;
+        }
+        .tt-adm-subbox-head small {
+          font-size: 0.67rem;
+          color: #7CF5C0;
+          font-weight: 800;
+        }
+        .tt-adm-inact-preview {
+          display: flex;
+          flex-direction: column;
+          gap: 5px;
+          max-height: 180px;
+          overflow-y: auto;
+        }
+        .tt-adm-inact-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          padding: 6px 9px;
+          border-radius: 10px;
+          background: rgba(255, 255, 255, 0.05);
+          font-size: 0.71rem;
+        }
+        .tt-adm-inact-row strong {
+          color: #FCA5A5;
+          white-space: nowrap;
         }
       `}</style>
     </ModalPortal>
