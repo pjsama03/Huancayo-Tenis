@@ -10,6 +10,12 @@ import {
 } from '../components/AppIcons';
 import { APP_CONFIG, INITIAL_CLUBS } from '../data/playersAndClubsData';
 import { buildWhatsappLink, incrementCoachMetric } from '../utils/cloudService';
+import {
+  fetchHuancayoRadarWeather,
+  findDryAlternativeClubs,
+  getDistanceToClubKm,
+  requestSoftUserLocation,
+} from '../utils/rainShieldAndNative';
 
 /* ==========================================================================
    ESTADOS DE CLIMA EN VIVO (CON TUS 4 ACTIVOS 3D OFICIALES)
@@ -1066,7 +1072,8 @@ function enrichCoach(raw, idx = 0) {
 
 /* ==========================================================================
    VISTA PRINCIPAL: SedesView
-   (CLUBES & COACHES FLAGSHIP · ACABADO 3D TÁCTIL + LIQUID GLASS + SIN CÓDIGO VIP)
+   (CLUBES & COACHES FLAGSHIP · OPEN-METEO COMBO ALTURA + BOTÓN LLUVIA 1 TOQUE
+    + GPS SUAVE + SEDE SECA GOOGLE MAPS + ACABADO 3D TÁCTIL + LIQUID GLASS)
    ========================================================================== */
 export default function SedesView({
   clubs = INITIAL_CLUBS,
@@ -1081,6 +1088,13 @@ export default function SedesView({
   onNotify,
 }) {
   const [activeTab, setActiveTab] = useState('sedes'); // 'sedes' | 'coaches'
+
+  // Open-Meteo "Combo Altura" Huancayo ($0) + GPS suave + Reporte Rápido 1 toque
+  const [radarWeather, setRadarWeather] = useState(null);
+  const [radarLoading, setRadarLoading] = useState(false);
+  const [userCoords, setUserCoords] = useState(null);
+  const [quickRainOpen, setQuickRainOpen] = useState(false);
+  const [quickRainClubId, setQuickRainClubId] = useState('');
 
   // Filtros interactivos de Coaches (1 toque: Nivel, Edad, Libre hoy, Grupales)
   const [coachSearch, setCoachSearch] = useState('');
@@ -1123,6 +1137,59 @@ export default function SedesView({
       Array.isArray(coaches) && coaches.length > 0 ? coaches : COACH_ENRICHMENT_LIST;
     return src.map((c, idx) => enrichCoach(c, idx));
   }, [coaches]);
+
+  // Carga automática de Open-Meteo Combo Altura Huancayo (cache 15 min)
+  useEffect(() => {
+    let alive = true;
+    setRadarLoading(true);
+    fetchHuancayoRadarWeather(selectedClubId || 'default', false)
+      .then((data) => {
+        if (alive && data) setRadarWeather(data);
+      })
+      .finally(() => {
+        if (alive) setRadarLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [selectedClubId]);
+
+  const handleRefreshRadar = () => {
+    triggerHaptic('light');
+    setRadarLoading(true);
+    fetchHuancayoRadarWeather(selectedClubId || 'default', true)
+      .then((data) => {
+        if (data) {
+          setRadarWeather(data);
+          if (onNotify) onNotify('Radar Open-Meteo Huancayo actualizado.', 'success');
+        }
+      })
+      .finally(() => setRadarLoading(false));
+  };
+
+  const handleRequestGpsDistance = async () => {
+    triggerHaptic('light');
+    const coords = await requestSoftUserLocation();
+    if (coords) {
+      setUserCoords(coords);
+      if (onNotify) onNotify('Ubicación detectada: distancias a sedes activadas.', 'success');
+    } else if (onNotify) {
+      onNotify('No pudimos leer tu GPS. Puedes ver igual todas las sedes y abrir Google Maps.', 'info');
+    }
+  };
+
+  const dryAlternativeClubs = useMemo(
+    () => findDryAlternativeClubs(selectedClubId || '', clubs, userCoords),
+    [selectedClubId, clubs, userCoords]
+  );
+
+  const rainyClubsCount = useMemo(
+    () =>
+      enrichedClubs.filter(
+        (c) => c.weather.key === 'lluvia' || c.weather.key === 'llovizna'
+      ).length,
+    [enrichedClubs]
+  );
 
   const filteredCoaches = useMemo(() => {
     const q = coachSearch.trim().toLowerCase();
@@ -1204,7 +1271,7 @@ export default function SedesView({
     if (coach?.id) incrementCoachMetric(coach.id, 'profile_views').catch(() => {});
   };
 
-  const handleWeatherTap = (club, condKey) => {
+  const handleWeatherTap = async (club, condKey) => {
     if (!currentUser) {
       triggerHaptic('light');
       if (onNotify) {
@@ -1213,10 +1280,32 @@ export default function SedesView({
       if (onOpenAuth) onOpenAuth('login');
       return;
     }
+
+    // Validación GPS suave (no bloquea si el usuario niega GPS, pero avisa si está muy lejos)
+    let coords = userCoords;
+    if (!coords) {
+      coords = await requestSoftUserLocation(3200);
+      if (coords) setUserCoords(coords);
+    }
+    if (coords) {
+      const distKm = getDistanceToClubKm(coords, club.id);
+      if (distKm !== null && distKm > 12) {
+        triggerHaptic('warning');
+        if (onNotify) {
+          onNotify(
+            `Tu GPS indica que estás a ${distKm} km de ${club.shortName}. Reporta solo si estás en o cerca de la sede.`,
+            'warning'
+          );
+        }
+        return;
+      }
+    }
+
     triggerHaptic('success');
     if (onReportClubWeather) {
       onReportClubWeather({ clubId: club.id, conditionKey: condKey });
     }
+    setQuickRainOpen(false);
   };
 
   const handlePlayCoachVideo = (video) => {
@@ -1309,7 +1398,7 @@ export default function SedesView({
       aria-label="Sedes Oficiales y Entrenadores TOTAL TENIS"
     >
       {/* ====================================================================
-          1. CONMUTADOR PRINCIPAL 3D TÁCTIL (SEDES OFICIALES | COACHES PRO)
+1. CONMUTADOR PRINCIPAL 3D TÁCTIL (SEDES OFICIALES | COACHES PRO)
           ==================================================================== */}
       <div className="tt-sd-3d-dock" role="tablist" aria-label="Sedes o Entrenadores">
         <button
@@ -1342,7 +1431,157 @@ export default function SedesView({
       </div>
 
       {/* ====================================================================
-          2. CINTA ESTUDIO ALIADO 3D (B2B DIRECTO PARA CLUBES Y COACHES)
+1B. RADAR OPEN-METEO "COMBO ALTURA" HUANCAYO + BOTÓN DE LLUVIA 1 TOQUE
+          ==================================================================== */}
+      {activeTab === 'sedes' && (
+        <div className="tt-rain-radar-bar">
+          <div className="tt-rain-radar-top">
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <span className="tt-rain-radar-kicker">
+                RADAR ARCILLA HUANCAYO · OPEN-METEO EN VIVO
+              </span>
+              <strong className="tt-rain-radar-title">
+                {radarWeather
+                  ? `${radarWeather.clayStatusLabel} · ${radarWeather.currentTemp}°C`
+                  : radarLoading
+                  ? 'Consultando clima en Huancayo...'
+                  : 'Estado de canchas en Huancayo'}
+              </strong>
+              <small className="tt-rain-radar-sub">
+                {radarWeather
+                  ? `${radarWeather.clayNote} · Últimas 3 h: ${radarWeather.past3hRainMm} mm`
+                  : 'Reporta lluvia en 1 toque y avisa a los jugadores con partido hoy.'}
+              </small>
+            </div>
+
+            <div className="tt-rain-radar-actions">
+              <button
+                type="button"
+                className="tt-rain-mini-btn"
+                onClick={handleRefreshRadar}
+                disabled={radarLoading}
+                aria-label="Actualizar radar"
+              >
+                {radarLoading ? '...' : '↻'}
+              </button>
+              <button
+                type="button"
+                className="tt-rain-1tap-btn"
+                onClick={() => {
+                  triggerHaptic('medium');
+                  setQuickRainClubId(
+                    currentUser?.clubId && currentUser.clubId !== 'independiente'
+                      ? currentUser.clubId
+                      : enrichedClubs[0]?.id || ''
+                  );
+                  setQuickRainOpen((v) => !v);
+                }}
+              >
+                🌧️ Reportar Lluvia
+              </button>
+            </div>
+          </div>
+
+          {radarWeather && (
+            <div className="tt-rain-metrics-strip">
+              <span className={`tt-rm-chip is-${radarWeather.uvInfo?.tone || 'sky'}`}>
+                ☀️ UV {radarWeather.uvInfo?.uv} ({radarWeather.uvInfo?.level})
+              </span>
+              <span className="tt-rm-chip">
+                🌧️ Próx. 3 h: {radarWeather.next3hMaxProb}%
+              </span>
+              <span className="tt-rm-chip">
+                💨 {radarWeather.currentWindKmh} km/h
+              </span>
+              <span className="tt-rm-chip">
+                🌇 Luz hasta {radarWeather.sunsetLabel}
+              </span>
+              <button
+                type="button"
+                className="tt-rm-chip is-gps"
+                onClick={handleRequestGpsDistance}
+              >
+                📍 {userCoords ? 'GPS activo' : 'Ver distancias'}
+              </button>
+            </div>
+          )}
+
+          {quickRainOpen && (
+            <div className="tt-quick-rain-drawer tt-sd-enter">
+              <div className="tt-qrd-head">
+                <strong>Reporte rápido en 1 toque (+3 💎 · avisa a partidos de hoy)</strong>
+                <button
+                  type="button"
+                  className="tt-qrd-close"
+                  onClick={() => setQuickRainOpen(false)}
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="tt-qrd-clubs">
+                {enrichedClubs.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className={`tt-qrd-club-pill ${quickRainClubId === c.id ? 'is-on' : ''}`}
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setQuickRainClubId(c.id);
+                    }}
+                  >
+                    {c.shortName}
+                  </button>
+                ))}
+              </div>
+              <div className="tt-weather-grid">
+                {WEATHER_CONDITIONS.map((wc) => {
+                  const targetClub =
+                    enrichedClubs.find((c) => c.id === quickRainClubId) || enrichedClubs[0];
+                  const active = targetClub?.weather?.key === wc.key;
+                  return (
+                    <button
+                      key={`qr-${wc.key}`}
+                      type="button"
+                      className={`tt-weather-3d-tile ${active ? 'is-active' : ''}`}
+                      onClick={() => targetClub && handleWeatherTap(targetClub, wc.key)}
+                    >
+                      <SmartImage
+                        src={wc.image}
+                        alt={wc.shortLabel}
+                        style={{ width: 28, height: 28, objectFit: 'contain' }}
+                      />
+                      <span>{wc.shortLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {rainyClubsCount > 0 && dryAlternativeClubs.length > 0 && (
+            <div className="tt-dry-rescue-strip">
+              <span>☀️ Sedes secas disponibles hoy:</span>
+              <div className="tt-dry-rescue-links">
+                {dryAlternativeClubs.slice(0, 3).map((alt) => (
+                  <a
+                    key={alt.id}
+                    href={alt.mapsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="tt-dry-rescue-pill"
+                  >
+                    {alt.shortName}
+                    {alt.distanceKm !== null ? ` (${alt.distanceKm} km)` : ''} · Maps ↗
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ====================================================================
+2. CINTA ESTUDIO ALIADO 3D (B2B DIRECTO PARA CLUBES Y COACHES)
           ==================================================================== */}
       {onOpenPartnerPortal && (
         <button
@@ -1374,104 +1613,111 @@ export default function SedesView({
               description="Pronto sumaremos más clubes aliados al circuito."
             />
           ) : (
-            enrichedClubs.map((club, idx) => (
-              <article
-                key={club.id}
-                className="tt-club-card"
-                style={{ '--sd-delay': `${idx * 55}ms` }}
-                onClick={() => openClubModal(club)}
-              >
-                <div className="tt-cc-hero">
-                  <SmartImage
-                    src={club.cover}
-                    fallbackSrc={ASSETS.torneoApertura}
-                    alt={club.name}
-                    priority={idx < 2}
-                    className="tt-cc-bg"
-                  />
-                  <div className="tt-cc-scrim" />
+            enrichedClubs.map((club, idx) => {
+              const distKm = userCoords ? getDistanceToClubKm(userCoords, club.id) : null;
+              return (
+                <article
+                  key={club.id}
+                  className="tt-club-card"
+                  style={{ '--sd-delay': `${idx * 55}ms` }}
+                  onClick={() => openClubModal(club)}
+                >
+                  <div className="tt-cc-hero">
+                    <SmartImage
+                      src={club.cover}
+                      fallbackSrc={ASSETS.torneoApertura}
+                      alt={club.name}
+                      priority={idx < 2}
+                      className="tt-cc-bg"
+                    />
+                    <div className="tt-cc-scrim" />
 
-                  <div className="tt-cc-top-row">
-                    <span className={`tt-cc-weather-pill is-${club.weather.tone}`}>
-                      <SmartImage
-                        src={club.weather.image}
-                        alt={club.weather.shortLabel}
-                        style={{ width: 18, height: 18, objectFit: 'contain' }}
-                      />
-                      <span>
-                        {club.weather.shortLabel} · {club.weather.temp}
-                      </span>
-                    </span>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                      {club.freshness.isToday && (
-                        <span className="tt-fresh-badge is-today">● Hoy</span>
-                      )}
-                      {club.videos.length > 0 && (
-                        <span className="tt-cc-video-chip">
-                          <TTIcon name="play" size={12} />
-                          Video Tour
+                    <div className="tt-cc-top-row">
+                      <span className={`tt-cc-weather-pill is-${club.weather.tone}`}>
+                        <SmartImage
+                          src={club.weather.image}
+                          alt={club.weather.shortLabel}
+                          style={{ width: 18, height: 18, objectFit: 'contain' }}
+                        />
+                        <span>
+                          {club.weather.shortLabel} ·{' '}
+                          {radarWeather ? `${radarWeather.currentTemp}°C` : club.weather.temp}
                         </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="tt-cc-bottom-row">
-                    <div className="tt-cc-crest">
-                      <SmartImage
-                        src={club.logo}
-                        alt={club.shortName}
-                        initials={club.shortName}
-                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                      />
-                    </div>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <span className="tt-cc-district">
-                        {club.district} · {club.courtsCount} canchas · {club.surface}
                       </span>
-                      <h2 className="tt-cc-title">{club.name}</h2>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                        {distKm !== null && (
+                          <span className="tt-fresh-badge">📍 {distKm} km</span>
+                        )}
+                        {club.freshness.isToday && (
+                          <span className="tt-fresh-badge is-today">● Hoy</span>
+                        )}
+                        {club.videos.length > 0 && (
+                          <span className="tt-cc-video-chip">
+                            <TTIcon name="play" size={12} />
+                            Video Tour
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="tt-cc-bottom-row">
+                      <div className="tt-cc-crest">
+                        <SmartImage
+                          src={club.logo}
+                          alt={club.shortName}
+                          initials={club.shortName}
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        />
+                      </div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <span className="tt-cc-district">
+                          {club.district} · {club.courtsCount} canchas · {club.surface}
+                        </span>
+                        <h2 className="tt-cc-title">{club.name}</h2>
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                <div className="tt-cc-body">
-                  {club.freeHoursToday && (
-                    <div className="tt-cc-free-strip">
-                      <span className="tt-free-dot" />
-                      <strong>Libre:</strong>
-                      <span>{club.freeHoursToday}</span>
-                    </div>
-                  )}
+                  <div className="tt-cc-body">
+                    {club.freeHoursToday && (
+                      <div className="tt-cc-free-strip">
+                        <span className="tt-free-dot" />
+                        <strong>Libre:</strong>
+                        <span>{club.freeHoursToday}</span>
+                      </div>
+                    )}
 
-                  <div className="tt-cc-rates-strip">
-                    <div className="tt-cc-rate-tile">
-                      <small>DÍA</small>
-                      <strong>S/ {club.dayRate}</strong>
+                    <div className="tt-cc-rates-strip">
+                      <div className="tt-cc-rate-tile">
+                        <small>DÍA</small>
+                        <strong>S/ {club.dayRate}</strong>
+                      </div>
+                      <div className="tt-cc-rate-tile">
+                        <small>NOCHE LED</small>
+                        <strong>S/ {club.nightRate}</strong>
+                      </div>
+                      <div className="tt-cc-rate-tile is-vip">
+                        <small>SOCIO VIP</small>
+                        <strong>
+                          S/ {club.vipDayRate}–{club.vipNightRate}
+                        </strong>
+                      </div>
                     </div>
-                    <div className="tt-cc-rate-tile">
-                      <small>NOCHE LED</small>
-                      <strong>S/ {club.nightRate}</strong>
-                    </div>
-                    <div className="tt-cc-rate-tile is-vip">
-                      <small>SOCIO VIP</small>
-                      <strong>
-                        S/ {club.vipDayRate}–{club.vipNightRate}
-                      </strong>
+
+                    <div className="tt-cc-foot">
+                      <span className="tt-cc-promo-hint">
+                        {club.promos[0]
+                          ? `${club.promos[0].tag}: ${club.promos[0].priceText}`
+                          : club.hours}
+                        {club.services.length > 0 ? ` · Vitrina (${club.services.length})` : ''}
+                      </span>
+                      <span className="tt-cc-open-3d">Explorar Sede ›</span>
                     </div>
                   </div>
-
-                  <div className="tt-cc-foot">
-                    <span className="tt-cc-promo-hint">
-                      {club.promos[0]
-                        ? `${club.promos[0].tag}: ${club.promos[0].priceText}`
-                        : club.hours}
-                      {club.services.length > 0 ? ` · Vitrina (${club.services.length})` : ''}
-                    </span>
-                    <span className="tt-cc-open-3d">Explorar Sede ›</span>
-                  </div>
-                </div>
-              </article>
-            ))
+                </article>
+              );
+            })
           )}
         </div>
       )}
@@ -2085,7 +2331,8 @@ export default function SedesView({
                     <div>
                       <span className="tt-sd-kicker">ESTADO DE CANCHA EN VIVO · +3 💎</span>
                       <strong>
-                        {selectedClub.weather.label} ({selectedClub.weather.temp})
+                        {selectedClub.weather.label} (
+                        {radarWeather ? `${radarWeather.currentTemp}°C` : selectedClub.weather.temp})
                       </strong>
                       <small>{selectedClub.weather.note}</small>
                     </div>
@@ -2095,6 +2342,16 @@ export default function SedesView({
                       style={{ width: 44, height: 44, objectFit: 'contain', flexShrink: 0 }}
                     />
                   </div>
+
+                  {radarWeather && (
+                    <div className="tt-wb-radar-note">
+                      <span>
+                        🛰️ Open-Meteo: {radarWeather.past3hRainMm} mm (últimas 3 h) ·{' '}
+                        {radarWeather.next3hMaxProb}% prob. lluvia · UV {radarWeather.uvInfo?.uv} ·
+                        Atardece {radarWeather.sunsetLabel}
+                      </span>
+                    </div>
+                  )}
 
                   <div className="tt-weather-grid">
                     {WEATHER_CONDITIONS.map((wc) => {
@@ -2116,6 +2373,27 @@ export default function SedesView({
                       );
                     })}
                   </div>
+
+                  {(selectedClub.weather.key === 'lluvia' ||
+                    selectedClub.weather.key === 'llovizna') &&
+                    dryAlternativeClubs.length > 0 && (
+                      <div className="tt-dry-rescue-strip" style={{ marginTop: 4 }}>
+                        <span>☀️ Alternativas secas hoy:</span>
+                        <div className="tt-dry-rescue-links">
+                          {dryAlternativeClubs.slice(0, 3).map((alt) => (
+                            <a
+                              key={`m-${alt.id}`}
+                              href={alt.mapsUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="tt-dry-rescue-pill"
+                            >
+                              {alt.shortName} · Google Maps ↗
+                            </a>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                 </div>
               </div>
             )}
@@ -2432,7 +2710,7 @@ export default function SedesView({
                   setCoachInnerTab('packs');
                 }}
               >
-                1. Clases & Packs ({selectedCoach.packages.length})
+1. Clases & Packs ({selectedCoach.packages.length})
               </button>
               <button
                 type="button"
@@ -2444,7 +2722,7 @@ export default function SedesView({
                   setCoachInnerTab('horarios');
                 }}
               >
-                2. Horarios Libres ({selectedCoach.schedule.length})
+2. Horarios Libres ({selectedCoach.schedule.length})
               </button>
             </div>
 
@@ -2632,7 +2910,235 @@ export default function SedesView({
         }
 
         /* ==================================================================
-           1. SISTEMA 3D TÁCTIL COMPARTIDO (DOCKS, TABS Y BOTONES FÍSICOS)
+           1B. RADAR OPEN-METEO HUANCAYO + BOTÓN LLUVIA 1 TOQUE + SEDES SECAS
+           ================================================================== */
+        .tt-rain-radar-bar {
+          padding: 13px 14px;
+          border-radius: 20px;
+          background: linear-gradient(155deg, rgba(22, 58, 92, 0.72) 0%, rgba(28, 9, 52, 0.96) 62%, rgba(18, 4, 34, 0.98) 100%);
+          border: 1.5px solid rgba(56, 189, 248, 0.42);
+          box-shadow:
+            inset 0 1px 0 rgba(255, 255, 255, 0.16),
+            0 4px 0 #0D0219,
+            0 10px 22px rgba(0, 0, 0, 0.28);
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          color: #FAF9F5;
+        }
+        .tt-sedes-view.is-light .tt-rain-radar-bar {
+          background: linear-gradient(155deg, #E8F6FE 0%, #FFFFFF 60%, #F4F0FA 100%);
+          border-color: rgba(14, 138, 198, 0.36);
+          color: #1E0734;
+          box-shadow:
+            inset 0 1px 0 #FFFFFF,
+            0 4px 0 #C7DDF0,
+            0 8px 18px rgba(14, 138, 198, 0.1);
+        }
+        .tt-rain-radar-top {
+          display: flex;
+          align-items: flex-start;
+          justify-content: space-between;
+          gap: 10px;
+        }
+        .tt-rain-radar-kicker {
+          display: block;
+          font-size: 0.58rem;
+          font-weight: 900;
+          letter-spacing: 0.08em;
+          color: #7DD3FC;
+        }
+        .tt-sedes-view.is-light .tt-rain-radar-kicker {
+          color: #0369A1;
+        }
+        .tt-rain-radar-title {
+          display: block;
+          font-size: 0.92rem;
+          font-weight: 900;
+          margin-top: 2px;
+        }
+        .tt-rain-radar-sub {
+          display: block;
+          font-size: 0.71rem;
+          opacity: 0.82;
+          margin-top: 2px;
+          line-height: 1.35;
+        }
+        .tt-rain-radar-actions {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          flex-shrink: 0;
+        }
+        .tt-rain-mini-btn {
+          width: 34px;
+          height: 34px;
+          border-radius: 11px;
+          background: rgba(255, 255, 255, 0.12);
+          border: 1px solid rgba(255, 255, 255, 0.22);
+          color: inherit;
+          font-weight: 900;
+          font-size: 0.85rem;
+          cursor: pointer;
+        }
+        .tt-sedes-view.is-light .tt-rain-mini-btn {
+          background: #FFFFFF;
+          border-color: rgba(30, 7, 52, 0.18);
+          color: #1E0734;
+        }
+        .tt-rain-1tap-btn {
+          min-height: 34px;
+          padding: 0 12px;
+          border-radius: 11px;
+          background: linear-gradient(180deg, #60D5FF 0%, #0EA5E9 100%);
+          border: 1px solid rgba(190, 238, 255, 0.75);
+          color: #061A29;
+          font-size: 0.72rem;
+          font-weight: 900;
+          white-space: nowrap;
+          cursor: pointer;
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 3px 0 #075B87;
+          transition: transform 110ms ease, box-shadow 110ms ease;
+        }
+        .tt-rain-1tap-btn:active {
+          transform: translateY(2px);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 1px 0 #075B87;
+        }
+        .tt-rain-metrics-strip {
+          display: flex;
+          gap: 6px;
+          flex-wrap: wrap;
+        }
+        .tt-rm-chip {
+          display: inline-flex;
+          align-items: center;
+          padding: 4px 9px;
+          border-radius: 999px;
+          background: rgba(255, 255, 255, 0.1);
+          border: 1px solid rgba(255, 255, 255, 0.16);
+          font-size: 0.65rem;
+          font-weight: 800;
+          color: inherit;
+        }
+        .tt-sedes-view.is-light .tt-rm-chip {
+          background: #F1ECF9;
+          border-color: rgba(30, 7, 52, 0.14);
+          color: #2B1147;
+        }
+        .tt-rm-chip.is-danger {
+          background: rgba(239, 68, 68, 0.22);
+          border-color: rgba(248, 113, 113, 0.55);
+          color: #FECACA;
+        }
+        .tt-sedes-view.is-light .tt-rm-chip.is-danger {
+          background: #FEE2E2;
+          border-color: #F87171;
+          color: #991B1B;
+        }
+        .tt-rm-chip.is-gold {
+          background: rgba(229, 193, 108, 0.22);
+          border-color: rgba(229, 193, 108, 0.5);
+          color: #F8E5AC;
+        }
+        .tt-sedes-view.is-light .tt-rm-chip.is-gold {
+          background: #FEF3C7;
+          border-color: #D97706;
+          color: #92400E;
+        }
+        .tt-rm-chip.is-gps {
+          cursor: pointer;
+          border-style: dashed;
+          border-color: rgba(0, 220, 125, 0.55);
+        }
+        .tt-quick-rain-drawer {
+          padding: 11px;
+          border-radius: 15px;
+          background: rgba(14, 3, 27, 0.72);
+          border: 1px solid rgba(255, 255, 255, 0.16);
+          display: flex;
+          flex-direction: column;
+          gap: 9px;
+        }
+        .tt-sedes-view.is-light .tt-quick-rain-drawer {
+          background: #F7F4FC;
+          border-color: rgba(30, 7, 52, 0.16);
+        }
+        .tt-qrd-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          font-size: 0.72rem;
+        }
+        .tt-qrd-close {
+          width: 24px;
+          height: 24px;
+          border-radius: 50%;
+          background: rgba(255, 255, 255, 0.14);
+          color: inherit;
+          font-size: 0.7rem;
+          cursor: pointer;
+        }
+        .tt-qrd-clubs {
+          display: flex;
+          gap: 6px;
+          overflow-x: auto;
+          scrollbar-width: none;
+        }
+        .tt-qrd-club-pill {
+          flex-shrink: 0;
+          padding: 5px 11px;
+          border-radius: 999px;
+          background: rgba(255, 255, 255, 0.08);
+          border: 1px solid rgba(255, 255, 255, 0.16);
+          color: inherit;
+          font-size: 0.69rem;
+          font-weight: 800;
+          cursor: pointer;
+        }
+        .tt-qrd-club-pill.is-on {
+          background: #00DC7D;
+          border-color: #00DC7D;
+          color: #0D0219;
+          font-weight: 900;
+        }
+        .tt-dry-rescue-strip {
+          padding: 9px 11px;
+          border-radius: 13px;
+          background: rgba(0, 220, 125, 0.14);
+          border: 1px solid rgba(0, 220, 125, 0.42);
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          font-size: 0.71rem;
+          font-weight: 800;
+        }
+        .tt-dry-rescue-links {
+          display: flex;
+          gap: 6px;
+          flex-wrap: wrap;
+        }
+        .tt-dry-rescue-pill {
+          padding: 4px 10px;
+          border-radius: 999px;
+          background: #00DC7D;
+          color: #0D0219;
+          font-size: 0.67rem;
+          font-weight: 900;
+          text-decoration: none;
+        }
+        .tt-wb-radar-note {
+          padding: 8px 10px;
+          border-radius: 11px;
+          background: rgba(56, 189, 248, 0.12);
+          border: 1px solid rgba(56, 189, 248, 0.34);
+          font-size: 0.69rem;
+          font-weight: 700;
+          line-height: 1.38;
+        }
+
+        /* ==================================================================
+1. SISTEMA 3D TÁCTIL COMPARTIDO (DOCKS, TABS Y BOTONES FÍSICOS)
            ================================================================== */
         .tt-sd-3d-dock {
           display: grid;
@@ -2833,7 +3339,7 @@ export default function SedesView({
         }
 
         /* ==================================================================
-           2. CINTA B2B ESTUDIO ALIADO 3D
+2. CINTA B2B ESTUDIO ALIADO 3D
            ================================================================== */
         .tt-partner-3d-strip {
           width: 100%;
@@ -2887,7 +3393,7 @@ export default function SedesView({
         }
 
         /* ==================================================================
-           3. GRILLA Y TARJETAS ARQUITECTÓNICAS 3D DE SEDES Y COACHES
+3. GRILLA Y TARJETAS ARQUITECTÓNICAS 3D DE SEDES Y COACHES
            ================================================================== */
         .tt-sd-grid {
           display: grid;
@@ -3219,7 +3725,7 @@ export default function SedesView({
         }
 
         /* ==================================================================
-           4. MODAL CLUB: VISOR MULTIMEDIA + TARIFAS 3D + PROMOS + CLIMA 3D
+4. MODAL CLUB: VISOR MULTIMEDIA + TARIFAS 3D + PROMOS + CLIMA 3D
            ================================================================== */
         .tt-modal-crest {
           width: 38px;
@@ -3800,7 +4306,7 @@ export default function SedesView({
         }
 
         /* ==================================================================
-           5. MODAL COACH: HERO + REELS + PACKS Y HORARIOS 3D
+5. MODAL COACH: HERO + REELS + PACKS Y HORARIOS 3D
            ================================================================== */
         .tt-chm-hero {
           position: relative;
@@ -4228,7 +4734,7 @@ export default function SedesView({
 
 
         /* ==================================================================
-           6. EXTENSIONES ESCAPARATE PRO (FILTROS, VITRINA, FRESCURA Y TIPS)
+6. EXTENSIONES ESCAPARATE PRO (FILTROS, VITRINA, FRESCURA Y TIPS)
            ================================================================== */
         .tt-sd-3d-dock.is-four {
           grid-template-columns: repeat(4, minmax(0, 1fr));
