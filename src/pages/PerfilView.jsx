@@ -9,11 +9,20 @@ import {
   triggerHaptic,
 } from '../components/AppIcons';
 import {
+  APP_CONFIG,
   CATEGORIES_SCALE,
   INITIAL_CLUBS,
   getCategoryByPoints,
   getClubById,
 } from '../data/playersAndClubsData';
+import {
+  computePlayerCommitment,
+  getCurrentSeasonKey,
+} from '../components/RetosExtraParts';
+import {
+  computeMonthlyActivityStatus,
+  computeWeeklyMatchGems,
+} from '../utils/circuitLogicGuards';
 import { ELO_CONFIG, getPlayerOfficialMatches, isOfficiallyRankedPlayer } from '../utils/tenisEngine';
 import {
   buildWhatsappLink,
@@ -104,6 +113,13 @@ const CHILD_LEVEL_PRESETS = [
   { id: 'lvl-3', label: 'Competitivo · 5ª A', desc: 'Entrena en academia y juega torneos', points: 2100 },
 ];
 
+const PAUSE_SHIELD_REASONS = [
+  'Lesión o recuperación médica',
+  'Viaje fuera de Huancayo',
+  'Carga laboral o exámenes',
+  'Motivo familiar personal',
+];
+
 function compressImageFileToDataUrl(file, maxDim = 800, quality = 0.82) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -136,6 +152,8 @@ export default function PerfilView({
   theme = 'dark',
   readOnly = false,
   activeTutorParent = null,
+  pauseRequests = [],
+  onRequestPauseShield,
   onUpdateProfile,
   onUnlockScenario,
   onOpenVipCard,
@@ -188,6 +206,12 @@ export default function PerfilView({
   const [childLegalOk, setChildLegalOk] = useState(false);
   const [isSavingChild, setIsSavingChild] = useState(false);
   const [localEmancCodes, setLocalEmancCodes] = useState({});
+
+  // Modal Escudo de Pausa (1 por temporada · hasta 30 días)
+  const [isPauseModalOpen, setIsPauseModalOpen] = useState(false);
+  const [pauseReason, setPauseReason] = useState(PAUSE_SHIELD_REASONS[0]);
+  const [pauseNote, setPauseNote] = useState('');
+  const [isSubmittingPause, setIsSubmittingPause] = useState(false);
 
   const category = getCategoryByPoints(profile?.points || 0);
 
@@ -286,7 +310,33 @@ export default function PerfilView({
     };
   }, [statsScope, finishedMatches, profile?.wins, profile?.losses]);
 
-  // Logros sutiles por mérito real en cancha
+  const currentSeasonKey = useMemo(() => getCurrentSeasonKey(), []);
+
+  const commitmentStats = useMemo(
+    () => computePlayerCommitment(profile?.id, challenges, currentSeasonKey),
+    [profile?.id, challenges, currentSeasonKey]
+  );
+
+  const monthlyActivity = useMemo(
+    () => computeMonthlyActivityStatus(profile, players, challenges),
+    [profile, players, challenges]
+  );
+
+  const weeklyGemsStats = useMemo(
+    () => computeWeeklyMatchGems(profile?.id, challenges, Boolean(profile?.isVip)),
+    [profile?.id, challenges, profile?.isVip]
+  );
+
+  const myPauseRequestThisSeason = useMemo(() => {
+    if (!profile?.id) return null;
+    return (
+      (pauseRequests || []).find(
+        (r) => r && r.playerId === profile.id && r.seasonKey === currentSeasonKey
+      ) || null
+    );
+  }, [pauseRequests, profile?.id, currentSeasonKey]);
+
+  // Logros sutiles por mérito real en cancha (solo positivos, cero etiquetas negativas)
   const earnedMerits = useMemo(() => {
     if (!profile || profile.isTutorOnly) return [];
     const list = [];
@@ -295,6 +345,9 @@ export default function PerfilView({
     const losses = Number(profile.losses) || 0;
     const streak = Number(profile.streak) || 0;
 
+    if (commitmentStats.showBadge) {
+      list.push({ id: 'commit', label: commitmentStats.label, tone: 'emerald' });
+    }
     if (officialRank && officialRank <= 8) list.push({ id: 'top8', label: 'Maestro Top 8', tone: 'gold' });
     if (wins >= 3 && losses === 0) list.push({ id: 'invicto', label: 'Invicto', tone: 'emerald' });
     if (streak >= 3) list.push({ id: 'racha', label: `Racha +${streak}`, tone: 'emerald' });
@@ -304,7 +357,7 @@ export default function PerfilView({
     if (pts >= 4000) list.push({ id: 'elite', label: 'Élite Circuito', tone: 'gold' });
     if (Number(profile.age) >= 40) list.push({ id: 'senior', label: 'Senior +40', tone: 'neutral' });
     return list.slice(0, 4);
-  }, [profile, officialRank]);
+  }, [profile, officialRank, commitmentStats]);
 
   if (!profile) {
     return (
@@ -549,6 +602,57 @@ export default function PerfilView({
       }
     } catch {
       if (onNotify) onNotify('No se pudo generar el código de emancipación.', 'warning');
+    }
+  };
+
+  const handleSubmitPauseRequest = async (e) => {
+    e.preventDefault();
+    if (!isOwnProfile || isSubmittingPause) return;
+
+    if (myPauseRequestThisSeason?.status === 'APPROVED' || profile.isPaused) {
+      triggerHaptic('info');
+      if (onNotify) onNotify('Tu Escudo de Pausa ya está activo para esta temporada.', 'info');
+      setIsPauseModalOpen(false);
+      return;
+    }
+    if (myPauseRequestThisSeason?.status === 'PENDING') {
+      triggerHaptic('info');
+      if (onNotify) onNotify('Ya enviaste tu solicitud de Escudo de Pausa. El Comité la revisará pronto.', 'info');
+      setIsPauseModalOpen(false);
+      return;
+    }
+
+    const cleanNote = pauseNote.trim().slice(0, 140);
+    const fullReason = cleanNote ? `${pauseReason} — ${cleanNote}` : pauseReason;
+    setIsSubmittingPause(true);
+
+    try {
+      if (onRequestPauseShield) {
+        await onRequestPauseShield({
+          playerId: profile.id,
+          playerName: profile.name,
+          playerPoints: Number(profile.points) || 0,
+          seasonKey: currentSeasonKey,
+          reason: fullReason,
+          days: 30,
+        });
+      } else {
+        const waMsg = `Hola equipo TOTAL TENIS, soy ${profile.name} (${Number(profile.points || 0)} pts) y solicito activar mi Escudo de Pausa (30 días · 1 por temporada). Motivo: ${fullReason}.`;
+        window.open(
+          buildWhatsappLink(APP_CONFIG.supportWhatsApp, waMsg),
+          '_blank',
+          'noopener,noreferrer'
+        );
+        if (onNotify) onNotify('Solicitud lista en WhatsApp para el Comité.', 'success');
+      }
+      triggerHaptic('success');
+      setPauseNote('');
+      setIsPauseModalOpen(false);
+    } catch {
+      triggerHaptic('warning');
+      if (onNotify) onNotify('No pudimos enviar la solicitud ahora. Intenta nuevamente.', 'warning');
+    } finally {
+      setIsSubmittingPause(false);
     }
   };
 
@@ -834,6 +938,76 @@ export default function PerfilView({
               />
             </div>
           </div>
+
+          {isOwnProfile && (
+            <div className="tt-pf-activity-box">
+              <div className="tt-pf-prog-head">
+                <span>
+                  Actividad del mes:{' '}
+                  <b>
+                    {monthlyActivity.playedThisMonth}/{monthlyActivity.quota} partidos
+                  </b>
+                  {monthlyActivity.isScarcityReduced ? ' (rango ampliado)' : ''}
+                </span>
+                <strong
+                  className={
+                    monthlyActivity.showDay21Alert
+                      ? 'tt-pf-act-warn'
+                      : monthlyActivity.isPaused
+                      ? 'tt-pf-act-sky'
+                      : 'tt-pf-act-ok'
+                  }
+                >
+                  {monthlyActivity.statusLabel}
+                </strong>
+              </div>
+
+              <div className="tt-pf-prog-track">
+                <div
+                  className={`tt-pf-prog-fill ${
+                    monthlyActivity.showDay21Alert ? 'is-warn' : 'is-act'
+                  }`}
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(
+                        monthlyActivity.playedThisMonth > 0 ? 12 : 4,
+                        Math.round(
+                          (monthlyActivity.playedThisMonth / Math.max(1, monthlyActivity.quota)) * 100
+                        )
+                      )
+                    )}%`,
+                  }}
+                />
+              </div>
+
+              <div className="tt-pf-act-foot">
+                <div className="tt-pf-act-pills">
+                  <span className="tt-pf-mini-stat">
+                    💎 Sem.: {weeklyGemsStats.used}/{weeklyGemsStats.cap}
+                  </span>
+                  <span className="tt-pf-mini-stat">
+                    🛡 Comodín: {commitmentStats.hasWildcardAvailable ? '1/1' : '0/1'}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  className="tt-pf-pause-link"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setIsPauseModalOpen(true);
+                  }}
+                >
+                  {profile.isPaused
+                    ? 'Escudo activo ✓'
+                    : myPauseRequestThisSeason?.status === 'PENDING'
+                    ? 'Pausa en revisión ⏳'
+                    : 'Escudo de Pausa (30d)'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1434,6 +1608,83 @@ export default function PerfilView({
         </form>
       </ModalPortal>
 
+      {/* MODAL 4: SOLICITAR ESCUDO DE PAUSA (1 POR TEMPORADA · HASTA 30 DÍAS) */}
+      <ModalPortal
+        isOpen={isPauseModalOpen}
+        onClose={() => setIsPauseModalOpen(false)}
+        title="Escudo de Pausa (30 días)"
+        subtitle="1 por temporada · Congela tus puntos sin descuento por inactividad"
+        icon={<IconBadge name="shield" variant="emerald" size={36} />}
+        isTopLayer
+      >
+        <form onSubmit={handleSubmitPauseRequest} className={`tt-pf-modal-stack ${modeClass}`}>
+          {profile.isPaused ? (
+            <div className="tt-pf-pause-info is-ok">
+              <strong>Tu Escudo de Pausa está activo</strong>
+              <p>
+                Tus puntos están protegidos sin descuento mensual mientras te recuperas o estás de
+                viaje. Cuando vuelvas a cancha, avisa al Comité para reactivarte.
+              </p>
+            </div>
+          ) : myPauseRequestThisSeason?.status === 'PENDING' ? (
+            <div className="tt-pf-pause-info is-ok">
+              <strong>Solicitud enviada · En revisión por el Comité</strong>
+              <p>
+                Motivo registrado: <b>{myPauseRequestThisSeason.reason}</b>. Te avisaremos por
+                notificación apenas quede activado.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="tt-pf-pause-info">
+                <strong>¿Cómo te protege el Escudo de Pausa?</strong>
+                <p>
+                  Si te lesionas o viajas, congela tus puntos hasta por <b>30 días</b> (1 vez por
+                  temporada) y evita el descuento mensual de -35 pts mientras no puedes jugar.
+                </p>
+              </div>
+
+              <div className="tt-pf-set-group">
+                <span className="tt-pf-kicker">MOTIVO PRINCIPAL</span>
+                <div className="tt-pf-chips">
+                  {PAUSE_SHIELD_REASONS.map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      className={`tt-pf-chip ${pauseReason === r ? 'is-on' : ''}`}
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setPauseReason(r);
+                      }}
+                    >
+                      {r}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <input
+                type="text"
+                className="tt-pf-input"
+                maxLength={140}
+                value={pauseNote}
+                onChange={(e) => setPauseNote(e.target.value)}
+                placeholder="Detalle breve o fecha estimada de regreso (opcional)"
+              />
+
+              <button
+                type="submit"
+                disabled={isSubmittingPause}
+                className="tt-pf-3d-btn is-emerald"
+                style={{ width: '100%' }}
+              >
+                {isSubmittingPause ? 'Enviando solicitud...' : 'Solicitar Escudo de Pausa'}
+              </button>
+            </>
+          )}
+        </form>
+      </ModalPortal>
+
       <style>{`
         .tt-perfil-view {
           display: flex;
@@ -1578,7 +1829,7 @@ export default function PerfilView({
         }
 
         /* ==================================================================
-           1. PORTADA EDITORIAL ADAPTATIVA (CLARO MARFIL / OSCURO ESTADIO)
+1. PORTADA EDITORIAL ADAPTATIVA (CLARO MARFIL / OSCURO ESTADIO)
            ================================================================== */
         .tt-pf-hero {
           position: relative;
@@ -1835,7 +2086,7 @@ export default function PerfilView({
         }
 
         /* ==================================================================
-           2. TARJETAS DE MÉTRICAS, FAMILIA Y RESULTADOS (3D + MODO CLARO)
+2. TARJETAS DE MÉTRICAS, FAMILIA Y RESULTADOS (3D + MODO CLARO)
            ================================================================== */
         .tt-pf-card {
           padding: 15px;
@@ -2187,7 +2438,7 @@ export default function PerfilView({
         }
 
         /* ==================================================================
-           3. MODALES INTERNOS (ESTUDIO DE FOTO RESTAURADO + AJUSTES + TUTELA)
+3. MODALES INTERNOS (ESTUDIO DE FOTO RESTAURADO + AJUSTES + TUTELA)
            ================================================================== */
         .tt-pf-studio-stage {
           position: relative;
@@ -2464,6 +2715,119 @@ export default function PerfilView({
           background: #E8F6FE;
           border-color: rgba(14, 138, 198, 0.4);
           color: #0C4A6E;
+        }
+
+        /* BLOQUE 3 · BARRA DISCRETA DE ACTIVIDAD MENSUAL + ESCUDO DE PAUSA */
+        .tt-pf-activity-box {
+          padding-top: 10px;
+          border-top: 1px solid rgba(255, 255, 255, 0.1);
+          display: flex;
+          flex-direction: column;
+          gap: 7px;
+        }
+        .tt-perfil-view.is-light .tt-pf-activity-box {
+          border-top-color: rgba(30, 7, 52, 0.12);
+        }
+        .tt-pf-act-ok {
+          color: #22F397 !important;
+        }
+        .tt-perfil-view.is-light .tt-pf-act-ok {
+          color: #007A44 !important;
+        }
+        .tt-pf-act-warn {
+          color: #F6E2A8 !important;
+        }
+        .tt-perfil-view.is-light .tt-pf-act-warn {
+          color: #B45309 !important;
+        }
+        .tt-pf-act-sky {
+          color: #7DD3FC !important;
+        }
+        .tt-perfil-view.is-light .tt-pf-act-sky {
+          color: #0369A1 !important;
+        }
+        .tt-pf-prog-fill.is-act {
+          background: linear-gradient(90deg, #00DC7D 0%, #38BDF8 100%);
+        }
+        .tt-pf-prog-fill.is-warn {
+          background: linear-gradient(90deg, #F59E0B 0%, #EF4444 100%);
+        }
+        .tt-pf-act-foot {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          flex-wrap: wrap;
+          margin-top: 2px;
+        }
+        .tt-pf-act-pills {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          flex-wrap: wrap;
+        }
+        .tt-pf-mini-stat {
+          padding: 3px 8px;
+          border-radius: 999px;
+          background: rgba(255, 255, 255, 0.08);
+          border: 1px solid rgba(255, 255, 255, 0.14);
+          font-size: 0.65rem;
+          font-weight: 800;
+          color: rgba(250, 249, 245, 0.88);
+        }
+        .tt-perfil-view.is-light .tt-pf-mini-stat {
+          background: #F1ECF9;
+          border-color: rgba(30, 7, 52, 0.14);
+          color: #2B1147;
+        }
+        .tt-pf-pause-link {
+          padding: 4px 10px;
+          border-radius: 999px;
+          background: rgba(56, 189, 248, 0.16);
+          border: 1px solid rgba(125, 211, 252, 0.45);
+          color: #7DD3FC;
+          font-size: 0.67rem;
+          font-weight: 900;
+          cursor: pointer;
+          transition: transform 110ms ease;
+        }
+        .tt-pf-pause-link:active {
+          transform: scale(0.95);
+        }
+        .tt-perfil-view.is-light .tt-pf-pause-link {
+          background: #E0F2FE;
+          border-color: #38BDF8;
+          color: #0369A1;
+        }
+        .tt-pf-pause-info {
+          padding: 12px;
+          border-radius: 14px;
+          background: rgba(56, 189, 248, 0.12);
+          border: 1px solid rgba(56, 189, 248, 0.4);
+          font-size: 0.76rem;
+          line-height: 1.44;
+        }
+        .tt-pf-pause-info.is-ok {
+          background: rgba(0, 220, 125, 0.12);
+          border-color: rgba(0, 220, 125, 0.45);
+        }
+        .tt-pf-pause-info strong {
+          display: block;
+          font-size: 0.81rem;
+          margin-bottom: 3px;
+        }
+        .tt-pf-pause-info p {
+          margin: 0;
+          opacity: 0.88;
+        }
+        .tt-pf-modal-stack.is-light .tt-pf-pause-info {
+          background: #E8F6FE;
+          color: #0C4A6E;
+        }
+        .tt-pf-modal-stack.is-light .tt-pf-pause-info.is-ok {
+          background: #E7FBF1;
+          border-color: #00A85B;
+          color: #065F46;
         }
       `}</style>
     </section>
