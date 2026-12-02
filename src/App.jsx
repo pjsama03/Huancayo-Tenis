@@ -2365,6 +2365,201 @@ export default function App() {
     }
   }, []);
 
+  const persistSponsorsMetaPatch = useCallback(async (patchObj) => {
+    const baseSp = normalizeSponsorsConfig(sponsorsConfigRef.current);
+    const nextCfg = { ...baseSp, ...patchObj };
+    setSponsorsConfig(nextCfg);
+    writeCachedSponsorsConfig(nextCfg);
+    try {
+      await saveCloudSetting('sponsors_config', nextCfg);
+    } catch (err) {
+      console.error('[TOTAL TENIS] Error guardando configuración operativa:', err);
+    }
+    return nextCfg;
+  }, []);
+
+  const handleRequestPauseShield = useCallback(
+    async ({ playerId, playerName, playerPoints, seasonKey, reason, days = 30 }) => {
+      if (!requireAuth('solicitar el Escudo de Pausa')) return;
+      if (!playerId) return;
+      const existingList = Array.isArray(sponsorsConfigRef.current?.pauseRequests)
+        ? sponsorsConfigRef.current.pauseRequests
+        : [];
+      const already = existingList.find(
+        (r) =>
+          r &&
+          r.playerId === playerId &&
+          r.seasonKey === seasonKey &&
+          (r.status === 'PENDING' || r.status === 'APPROVED')
+      );
+      if (already) {
+        showToast('Ya tienes un Escudo de Pausa registrado para esta temporada.', 'info');
+        return;
+      }
+
+      const newReq = {
+        id: `pause-${Date.now()}`,
+        playerId,
+        playerName: playerName || currentUser?.name || 'Jugador',
+        playerPoints: Number(playerPoints) || 0,
+        seasonKey: seasonKey || '',
+        reason: String(reason || 'Pausa solicitada').trim(),
+        days: Number(days) || 30,
+        status: 'PENDING',
+        createdAt: new Date().toISOString(),
+      };
+
+      await persistSponsorsMetaPatch({
+        pauseRequests: [newReq, ...existingList].slice(0, 80),
+      });
+
+      const adminIds = playersRef.current
+        .filter((p) => p.isAdmin && p.id !== playerId)
+        .map((p) => p.id);
+      if (adminIds.length > 0) {
+        sendPushNotification({
+          targetPlayerIds: adminIds,
+          title: '🛡 Nueva solicitud de Escudo de Pausa',
+          message: `${newReq.playerName} solicitó pausa de ${newReq.days} días (${newReq.reason}).`,
+          path: '/',
+        });
+      }
+      showToast('Solicitud de Escudo de Pausa enviada al Comité. Te avisaremos pronto.', 'success');
+    },
+    [requireAuth, currentUser, persistSponsorsMetaPatch, showToast]
+  );
+
+  const handleAdminRespondPauseRequest = useCallback(
+    async (requestId, action) => {
+      const existingList = Array.isArray(sponsorsConfigRef.current?.pauseRequests)
+        ? sponsorsConfigRef.current.pauseRequests
+        : [];
+      const target = existingList.find((r) => r.id === requestId);
+      if (!target) return;
+
+      const nowIso = new Date().toISOString();
+      const nextStatus =
+        action === 'APPROVE' ? 'APPROVED' : action === 'REACTIVATE' ? 'ENDED' : 'REJECTED';
+      const nextList = existingList.map((r) =>
+        r.id === requestId
+          ? {
+              ...r,
+              status: nextStatus,
+              resolvedAt: nowIso,
+              expiresAt:
+                action === 'APPROVE'
+                  ? new Date(Date.now() + (Number(r.days) || 30) * 86400000).toISOString()
+                  : r.expiresAt || null,
+            }
+          : r
+      );
+
+      await persistSponsorsMetaPatch({ pauseRequests: nextList });
+
+      if (action === 'APPROVE') {
+        await handleUpdatePlayer(target.playerId, { isPaused: true });
+        sendPushNotification({
+          targetPlayerIds: resolvePushRecipients([target.playerId], playersRef.current),
+          title: '🛡 Escudo de Pausa activado (30 días)',
+          message: 'Tus puntos están congelados sin descuento mensual. ¡Te esperamos pronto en cancha!',
+          path: '/',
+        });
+        showToast(`Escudo de Pausa activado para ${target.playerName}.`, 'success');
+      } else if (action === 'REACTIVATE') {
+        await handleUpdatePlayer(target.playerId, { isPaused: false });
+        sendPushNotification({
+          targetPlayerIds: resolvePushRecipients([target.playerId], playersRef.current),
+          title: '🎾 ¡Bienvenido de vuelta a cancha!',
+          message: 'Tu cuenta fue reactivada en el Ranking Oficial de TOTAL TENIS.',
+          path: '/',
+        });
+        showToast(`${target.playerName} fue reactivado en el ranking.`, 'success');
+      } else {
+        sendPushNotification({
+          targetPlayerIds: resolvePushRecipients([target.playerId], playersRef.current),
+          title: 'Actualización de solicitud de Pausa',
+          message: 'Tu solicitud de Escudo de Pausa no fue aprobada. Escríbenos por Soporte si necesitas ayuda.',
+          path: '/',
+        });
+        showToast(`Solicitud de ${target.playerName} rechazada.`, 'info');
+      }
+    },
+    [persistSponsorsMetaPatch, handleUpdatePlayer, showToast]
+  );
+
+  const handleAdminApplyMonthlyInactivity = useCallback(
+    async ({ monthKey, candidates = [] }) => {
+      if (!monthKey || !Array.isArray(candidates) || candidates.length === 0) return;
+      const appliedMap = sponsorsConfigRef.current?.inactivityAppliedMonths || {};
+      if (appliedMap[monthKey]) {
+        showToast(`El cierre de inactividad ${monthKey} ya fue ejecutado.`, 'info');
+        return;
+      }
+
+      const updatesMap = new Map();
+      let totalDeducted = 0;
+      candidates.forEach((c) => {
+        if (!c?.player?.id || !(Number(c.penalty) > 0)) return;
+        const currPts = Number(c.player.points) || 0;
+        const nextPts = Math.max(Number(c.floorPoints) || 0, currPts - Number(c.penalty));
+        if (nextPts < currPts) {
+          updatesMap.set(c.player.id, {
+            nextPts,
+            deducted: currPts - nextPts,
+            floorPoints: Number(c.floorPoints) || 0,
+          });
+          totalDeducted += currPts - nextPts;
+        }
+      });
+
+      if (updatesMap.size === 0) {
+        showToast('No hubo jugadores con puntos por ajustar este mes.', 'info');
+        return;
+      }
+
+      const nextPlayers = playersRef.current
+        .map((p) => {
+          const upd = updatesMap.get(p.id);
+          return upd ? { ...p, points: upd.nextPts } : p;
+        })
+        .sort((a, b) => (Number(b.points) || 0) - (Number(a.points) || 0));
+
+      setPlayers(nextPlayers);
+
+      const affectedPlayers = nextPlayers.filter((p) => updatesMap.has(p.id));
+      await Promise.all(
+        affectedPlayers.map((p) => upsertCloudPlayer(p).catch(() => {}))
+      );
+
+      await persistSponsorsMetaPatch({
+        inactivityAppliedMonths: {
+          ...appliedMap,
+          [monthKey]: {
+            appliedAt: new Date().toISOString(),
+            count: affectedPlayers.length,
+            totalDeducted,
+          },
+        },
+      });
+
+      affectedPlayers.forEach((p) => {
+        const upd = updatesMap.get(p.id);
+        sendPushNotification({
+          targetPlayerIds: resolvePushRecipients([p.id], playersRef.current),
+          title: 'Cierre de actividad mensual · TOTAL TENIS',
+          message: `Se aplicó un ajuste de -${upd.deducted} pts por inactividad mensual (tu piso protector de ${upd.floorPoints} pts te mantiene en tu categoría).`,
+          path: '/',
+        });
+      });
+
+      showToast(
+        `Cierre ${monthKey} ejecutado: ${affectedPlayers.length} jugadores ajustados respetando piso de categoría.`,
+        'success'
+      );
+    },
+    [persistSponsorsMetaPatch, showToast]
+  );
+
   const handlePublishOpenSlot = useCallback(
     async (slot) => {
       if (!requireAuth('publicar en Cancha Abierta')) return;
@@ -3043,6 +3238,8 @@ export default function App() {
                 sunlightMode={sunlightMode}
                 readOnly={false}
                 activeTutorParent={activeTutorParent}
+                pauseRequests={sponsorsConfig?.pauseRequests || []}
+                onRequestPauseShield={handleRequestPauseShield}
                 onUpdateProfile={handleUpdatePlayer}
                 onCreateTutelado={handleCreateTutelado}
                 onSwitchActiveProfile={handleSwitchActiveProfile}
@@ -3598,6 +3795,10 @@ export default function App() {
         complaints={complaints}
         seasonSnapshots={seasonSnapshots}
         sponsorsConfig={sponsorsConfig}
+        pauseRequests={sponsorsConfig?.pauseRequests || []}
+        inactivityAppliedMonths={sponsorsConfig?.inactivityAppliedMonths || {}}
+        onAdminRespondPauseRequest={handleAdminRespondPauseRequest}
+        onAdminApplyMonthlyInactivity={handleAdminApplyMonthlyInactivity}
         onUnlockAdminSession={(val) => {
           setIsAdminSession(Boolean(val));
           if (!val) setSandboxEmulating(false);
