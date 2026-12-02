@@ -70,6 +70,10 @@ import {
   EventAnnouncementModal,
   normalizeEventAnnouncement,
 } from './components/EventAnnouncementModal';
+import {
+  RafflesPlayerModal,
+  normalizeRafflesConfig,
+} from './components/RafflesHub';
 import SplashScreen from './components/SplashScreen';
 import HeaderAndDrawer from './components/HeaderAndDrawer';
 import BottomDock from './components/BottomDock';
@@ -110,6 +114,7 @@ export const APP_RUNTIME_CONFIG = {
     { id: 'tk-2', text: 'Top 8 del Ranking clasifican al Master Top 8', action: 'master' },
     { id: 'tk-3', text: 'Reporta el estado dentro de tu sede y suma +3 Gemas', action: 'sedes' },
     { id: 'tk-4', text: 'Canjea tus Gemas por stock y beneficios en el Pro Shop', action: 'shop' },
+    { id: 'tk-5', text: '🎁 Sorteos Gratis y Exclusivo VIP activos → Participar', action: 'raffles' },
   ],
 };
 
@@ -226,7 +231,7 @@ function readAuthErrorFromUrl() {
 /* ==========================================================================
    CINTA SUPERIOR AISLADA (NO RE-RENDERIZA App NI RESETEA SCROLL DE MODALES)
    ========================================================================== */
-function SlimTickerBar({ onSelectTab, onOpenMaster, onOpenShop }) {
+function SlimTickerBar({ onSelectTab, onOpenMaster, onOpenShop, onOpenRaffles }) {
   const [idx, setIdx] = useState(0);
 
   useEffect(() => {
@@ -247,6 +252,7 @@ function SlimTickerBar({ onSelectTab, onOpenMaster, onOpenShop }) {
         onClick={() => {
           triggerHaptic('light');
           if (item.action === 'shop') onOpenShop();
+          else if (item.action === 'raffles' && onOpenRaffles) onOpenRaffles();
           else if (item.action === 'master') onOpenMaster();
           else onSelectTab(item.action);
         }}
@@ -547,6 +553,7 @@ export default function App() {
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [tutorialOpen, setTutorialOpen] = useState(false);
   const [supportModalOpen, setSupportModalOpen] = useState(false);
+  const [rafflesModalOpen, setRafflesModalOpen] = useState(false);
 
   const [inspectPlayerId, setInspectPlayerId] = useState(null);
   const [dismissedIncomingIds, setDismissedIncomingIds] = useState([]);
@@ -1239,7 +1246,8 @@ export default function App() {
       popupChallenge ||
       scoreConfirmChallenge ||
       tutorialOpen ||
-      supportModalOpen
+      supportModalOpen ||
+      rafflesModalOpen
     ) {
       return;
     }
@@ -2378,6 +2386,111 @@ export default function App() {
     return nextCfg;
   }, []);
 
+  const handleSaveRafflesConfig = useCallback(
+    async (nextRaffles) => {
+      const cleanRaffles = normalizeRafflesConfig(nextRaffles);
+      await persistSponsorsMetaPatch({ rafflesConfig: cleanRaffles });
+    },
+    [persistSponsorsMetaPatch]
+  );
+
+  const handleEnterRaffle = useCallback(
+    async ({ raffleKey, raffle, gemsCost = 0 }) => {
+      if (!requireAuth('participar en un sorteo')) return;
+      if (!currentUser?.id || !raffleKey) return;
+
+      await runWithLock(`raffle-enter-${raffleKey}-${currentUser.id}`, async () => {
+        const cfg = normalizeRafflesConfig(sponsorsConfigRef.current?.rafflesConfig);
+        const target = cfg[raffleKey];
+        if (!target || !target.active) {
+          showToast('Este sorteo no está abierto en este momento.', 'warning');
+          return;
+        }
+
+        const existingEntries = Array.isArray(target.entries) ? target.entries : [];
+        const prevEntry = existingEntries.find((e) => e.playerId === currentUser.id);
+        const prevTickets = Number(prevEntry?.tickets) || 0;
+        if (prevTickets >= target.maxTicketsPerPlayer) {
+          showToast(`Ya tienes el máximo de ${target.maxTicketsPerPlayer} opciones.`, 'info');
+          return;
+        }
+
+        const cost = Math.max(0, Number(gemsCost ?? target.ticketGemsCost) || 0);
+        const freshUser = playersRef.current.find((p) => p.id === currentUser.id) || currentUser;
+        if (cost > 0 && (Number(freshUser.gems) || 0) < cost) {
+          showToast('No tienes suficientes Gemas para sumar esta opción.', 'warning');
+          return;
+        }
+
+        if (cost > 0) {
+          const nextGems = Math.max(0, (Number(freshUser.gems) || 0) - cost);
+          const updatedPlayer = { ...freshUser, gems: nextGems };
+          setPlayers((prev) => prev.map((p) => (p.id === freshUser.id ? updatedPlayer : p)));
+          await upsertCloudPlayer(updatedPlayer).catch(() => {});
+          await appendGemLedger(
+            {
+              type: 'debit',
+              amount: cost,
+              title: `Sorteo: ${target.title}`,
+              detail: `Opción #${prevTickets + 1} registrada en urna`,
+            },
+            freshUser.id
+          );
+        }
+
+        const nextEntries = prevEntry
+          ? existingEntries.map((e) =>
+              e.playerId === currentUser.id
+                ? { ...e, playerName: freshUser.name, tickets: prevTickets + 1, updatedAt: new Date().toISOString() }
+                : e
+            )
+          : [
+              ...existingEntries,
+              {
+                playerId: currentUser.id,
+                playerName: freshUser.name,
+                tickets: 1,
+                updatedAt: new Date().toISOString(),
+              },
+            ];
+
+        await persistSponsorsMetaPatch({
+          rafflesConfig: {
+            ...cfg,
+            [raffleKey]: {
+              ...target,
+              entries: nextEntries,
+            },
+          },
+        });
+
+        showToast(
+          `¡Listo! Ya tienes ${prevTickets + 1}/${target.maxTicketsPerPlayer} opciones en "${target.title}".`,
+          'success'
+        );
+      });
+    },
+    [requireAuth, currentUser, appendGemLedger, persistSponsorsMetaPatch, showToast]
+  );
+
+  const handleAdminRunRaffleDraw = useCallback(
+    async ({ winner, raffle, nextConfig }) => {
+      if (nextConfig) {
+        await persistSponsorsMetaPatch({ rafflesConfig: normalizeRafflesConfig(nextConfig) });
+      }
+      if (winner?.playerId) {
+        sendPushNotification({
+          targetPlayerIds: resolvePushRecipients([winner.playerId], playersRef.current),
+          title: '🏆 ¡Ganaste un Sorteo Oficial de TOTAL TENIS!',
+          message: `¡Felicidades ${winner.playerName}! Ganaste "${raffle?.title || 'Sorteo Oficial'}" (${winner.prizeText || ''}).`,
+          path: '/',
+        });
+        showToast(`🏆 Ganador elegido: ${winner.playerName} (notificación Push enviada).`, 'success');
+      }
+    },
+    [persistSponsorsMetaPatch, showToast]
+  );
+
   const handleRequestPauseShield = useCallback(
     async ({ playerId, playerName, playerPoints, seasonKey, reason, days = 30 }) => {
       if (!requireAuth('solicitar el Escudo de Pausa')) return;
@@ -2979,6 +3092,7 @@ export default function App() {
     setAdminModalOpen(false);
     setPartnerModalOpen(false);
     setSupportModalOpen(false);
+    setRafflesModalOpen(false);
     setActiveTab((prev) => (prev === 'perfil' ? 'retos' : prev));
     showToast('Sesión cerrada. Puedes volver a entrar cuando quieras.', 'info');
   }, [showToast]);
@@ -3049,6 +3163,7 @@ export default function App() {
         onSelectTab={handleSelectTab}
         onOpenMaster={() => handleOpenTournamentsAt('master')}
         onOpenShop={() => setProShopModal({ open: true, mode: 'shop' })}
+        onOpenRaffles={() => setRafflesModalOpen(true)}
       />
 
       {/* 3B. INDICADOR PERSISTENTE DE VISTA (MODO ADMIN vs VISTA JUGADOR) */}
@@ -3240,6 +3355,7 @@ export default function App() {
                 activeTutorParent={activeTutorParent}
                 pauseRequests={sponsorsConfig?.pauseRequests || []}
                 onRequestPauseShield={handleRequestPauseShield}
+                onOpenRaffles={() => setRafflesModalOpen(true)}
                 onUpdateProfile={handleUpdatePlayer}
                 onCreateTutelado={handleCreateTutelado}
                 onSwitchActiveProfile={handleSwitchActiveProfile}
@@ -4023,6 +4139,8 @@ export default function App() {
             // continuar
           }
         }}
+        onAdminSaveRaffles={handleSaveRafflesConfig}
+        onAdminRunRaffleDraw={handleAdminRunRaffleDraw}
         onAdminSaveSponsors={async (cfg) => {
           const clean = normalizeSponsorsConfig(cfg);
           setSponsorsConfig(clean);
@@ -4071,6 +4189,20 @@ export default function App() {
         onOpenTutorial={() => setTutorialOpen(true)}
       />
 
+      <RafflesPlayerModal
+        isOpen={rafflesModalOpen}
+        onClose={() => setRafflesModalOpen(false)}
+        rafflesConfig={sponsorsConfig?.rafflesConfig || null}
+        currentUser={currentUser}
+        players={players}
+        challenges={challenges}
+        theme={theme}
+        onEnterRaffle={handleEnterRaffle}
+        onOpenVipCard={() => setVipScaleModal({ open: true, tab: 'vip' })}
+        onOpenAuth={openAuthSheet}
+        onNotify={showToast}
+      />
+
       {/* AUTH AL FINAL DEL ÁRBOL + CAPA MÁXIMA isAuthLayer */}
       <AuthAndOnboardingModal
         isOpen={authModal.open}
@@ -4113,7 +4245,8 @@ export default function App() {
             scoreConfirmChallenge ||
             disputeModalTarget ||
             tutorialOpen ||
-            supportModalOpen
+            supportModalOpen ||
+            rafflesModalOpen
         )}
         onClosePreview={() => setPreviewEventAnnouncement(null)}
         onNavigateAction={handleEventAnnouncementAction}
@@ -4135,7 +4268,8 @@ export default function App() {
             scoreConfirmChallenge ||
             disputeModalTarget ||
             tutorialOpen ||
-            supportModalOpen
+            supportModalOpen ||
+            rafflesModalOpen
         )}
         previewCampaign={previewSponsorCampaign}
         onClosePreview={() => setPreviewSponsorCampaign(null)}
