@@ -1,0 +1,18 @@
+name: Supabase Anti-Pausa (Cada 3 días)
+
+on:
+  schedule:
+    # Ejecuta cada 3 días a las 12:00 UTC (07:00 hora Perú)
+    - cron: '0 12 */3 * *'
+  workflow_dispatch:
+
+jobs:
+  ping-supabase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping /api/supabase-keepalive en producción
+        run: |
+          echo "Ejecutando ping anti-pausa TOTAL TENIS..."
+          curl -fsS --max-time 25 "https://huancayo-tenis.vercel.app/api/supabase-keepalive"
+          echo ""
+          echo "Ping completado con éxito."
