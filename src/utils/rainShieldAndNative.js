@@ -10,7 +10,7 @@
 
 export const RAIN_PAUSE_MAX_DAYS = 7;
 export const RAIN_PAUSE_MAX_MS = RAIN_PAUSE_MAX_DAYS * 24 * 60 * 60 * 1000;
-const WEATHER_CACHE_KEY = 'tt_openmeteo_hyo_v1';
+const WEATHER_CACHE_KEY = 'tt_openmeteo_hyo_v2';
 const WEATHER_CACHE_TTL_MS = 15 * 60 * 1000; // 15 min
 
 // Coordenadas aproximadas de las sedes oficiales en Huancayo, Perú
@@ -123,7 +123,12 @@ export function interpretOpenMeteoPayload(raw, coordsLabel = 'Huancayo') {
   }
   next3hRainMm = Math.round(next3hRainMm * 10) / 10;
 
-  const sunsetIso = Array.isArray(raw?.daily?.sunset) ? raw.daily.sunset[0] : '';
+  const todayDateIso = nowKey.slice(0, 10);
+  const dailyTimes = Array.isArray(raw?.daily?.time) ? raw.daily.time : [];
+  const todayDailyIdx = dailyTimes.indexOf(todayDateIso);
+  const sunsetIso = Array.isArray(raw?.daily?.sunset)
+    ? raw.daily.sunset[todayDailyIdx >= 0 ? todayDailyIdx : 0] || ''
+    : '';
   const sunsetLabel = formatIsoClockEs(sunsetIso) || '6:10 p. m.';
 
   let clayStatusKey = 'seco';
@@ -195,7 +200,7 @@ export async function fetchHuancayoRadarWeather(clubId = 'default', forceRefresh
     const url =
       `https://api.open-meteo.com/v1/forecast?latitude=${coords.lat}&longitude=${coords.lon}` +
       `&hourly=temperature_2m,precipitation_probability,precipitation,uv_index,wind_speed_10m` +
-      `&daily=sunset&timezone=America%2FLima&past_hours=3&forecast_hours=12`;
+      `&daily=sunset&timezone=America%2FLima&past_days=1&forecast_days=5`;
 
     const res = await fetch(url);
     if (!res.ok) return null;
