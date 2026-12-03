@@ -1094,6 +1094,7 @@ export default function SedesView({
   const [radarLoading, setRadarLoading] = useState(false);
   const [userCoords, setUserCoords] = useState(null);
   const [quickRainOpen, setQuickRainOpen] = useState(false);
+  const [radarDetailsOpen, setRadarDetailsOpen] = useState(false);
   const [quickRainClubId, setQuickRainClubId] = useState('');
 
   // Filtros interactivos de Coaches (1 toque: Nivel, Edad, Libre hoy, Grupales)
@@ -1434,82 +1435,120 @@ export default function SedesView({
 1B. RADAR OPEN-METEO "COMBO ALTURA" HUANCAYO + BOTÓN DE LLUVIA 1 TOQUE
           ==================================================================== */}
       {activeTab === 'sedes' && (
-        <div className="tt-rain-radar-bar">
-          <div className="tt-rain-radar-top">
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <span className="tt-rain-radar-kicker">
-                RADAR ARCILLA HUANCAYO · OPEN-METEO EN VIVO
+        <div className={`tt-rain-slim-shell ${radarDetailsOpen || quickRainOpen ? 'is-open' : ''}`}>
+          <div className="tt-rain-slim-bar">
+            <button
+              type="button"
+              className="tt-rain-slim-info"
+              onClick={() => {
+                triggerHaptic('light');
+                setQuickRainOpen(false);
+                setRadarDetailsOpen((v) => !v);
+              }}
+            >
+              <span className="tt-rain-slim-dot" aria-hidden="true" />
+              <span className="tt-rain-slim-txt">
+                {radarWeather ? (
+                  <>
+                    <b>{radarWeather.currentTemp}°C</b> · {radarWeather.clayStatusLabel}
+                    {radarWeather.next3hMaxProb >= 30 ? ` (${radarWeather.next3hMaxProb}%)` : ''}
+                  </>
+                ) : radarLoading ? (
+                  'Clima Huancayo...'
+                ) : (
+                  'Radar clima Huancayo'
+                )}
               </span>
-              <strong className="tt-rain-radar-title">
-                {radarWeather
-                  ? `${radarWeather.clayStatusLabel} · ${radarWeather.currentTemp}°C`
-                  : radarLoading
-                  ? 'Consultando clima en Huancayo...'
-                  : 'Estado de canchas en Huancayo'}
-              </strong>
-              <small className="tt-rain-radar-sub">
-                {radarWeather
-                  ? `${radarWeather.clayNote} · Últimas 3 h: ${radarWeather.past3hRainMm} mm`
-                  : 'Reporta lluvia en 1 toque y avisa a los jugadores con partido hoy.'}
-              </small>
-            </div>
+              <span className="tt-rain-slim-chev">{radarDetailsOpen ? '▴' : '▾'}</span>
+            </button>
 
-            <div className="tt-rain-radar-actions">
-              <button
-                type="button"
-                className="tt-rain-mini-btn"
-                onClick={handleRefreshRadar}
-                disabled={radarLoading}
-                aria-label="Actualizar radar"
-              >
-                {radarLoading ? '...' : '↻'}
-              </button>
-              <button
-                type="button"
-                className="tt-rain-1tap-btn"
-                onClick={() => {
-                  triggerHaptic('medium');
-                  setQuickRainClubId(
-                    currentUser?.clubId && currentUser.clubId !== 'independiente'
-                      ? currentUser.clubId
-                      : enrichedClubs[0]?.id || ''
-                  );
-                  setQuickRainOpen((v) => !v);
-                }}
-              >
-                🌧️ Reportar Lluvia
-              </button>
-            </div>
+            <button
+              type="button"
+              className={`tt-rain-1tap-btn ${quickRainOpen ? 'is-on' : ''}`}
+              onClick={() => {
+                triggerHaptic('medium');
+                setRadarDetailsOpen(false);
+                setQuickRainClubId(
+                  currentUser?.clubId && currentUser.clubId !== 'independiente'
+                    ? currentUser.clubId
+                    : enrichedClubs[0]?.id || ''
+                );
+                setQuickRainOpen((v) => !v);
+              }}
+            >
+              🌧️ Reportar
+            </button>
           </div>
 
-          {radarWeather && (
-            <div className="tt-rain-metrics-strip">
-              <span className={`tt-rm-chip is-${radarWeather.uvInfo?.tone || 'sky'}`}>
-                ☀️ UV {radarWeather.uvInfo?.uv} ({radarWeather.uvInfo?.level})
-              </span>
-              <span className="tt-rm-chip">
-                🌧️ Próx. 3 h: {radarWeather.next3hMaxProb}%
-              </span>
-              <span className="tt-rm-chip">
-                💨 {radarWeather.currentWindKmh} km/h
-              </span>
-              <span className="tt-rm-chip">
-                🌇 Luz hasta {radarWeather.sunsetLabel}
-              </span>
-              <button
-                type="button"
-                className="tt-rm-chip is-gps"
-                onClick={handleRequestGpsDistance}
-              >
-                📍 {userCoords ? 'GPS activo' : 'Ver distancias'}
-              </button>
+          {radarDetailsOpen && (
+            <div className="tt-rain-expand-body tt-sd-enter">
+              <div className="tt-rain-expand-head">
+                <small className="tt-rain-radar-sub" style={{ margin: 0 }}>
+                  {radarWeather
+                    ? `${radarWeather.clayNote} · Últimas 3 h: ${radarWeather.past3hRainMm} mm`
+                    : 'Open-Meteo Huancayo en vivo.'}
+                </small>
+                <button
+                  type="button"
+                  className="tt-rain-mini-btn"
+                  onClick={handleRefreshRadar}
+                  disabled={radarLoading}
+                  aria-label="Actualizar radar"
+                >
+                  {radarLoading ? '...' : '↻'}
+                </button>
+              </div>
+
+              {radarWeather && (
+                <div className="tt-rain-metrics-strip">
+                  <span className={`tt-rm-chip is-${radarWeather.uvInfo?.tone || 'sky'}`}>
+                    ☀️ UV {radarWeather.uvInfo?.uv} ({radarWeather.uvInfo?.level})
+                  </span>
+                  <span className="tt-rm-chip">
+                    🌧️ Próx. 3 h: {radarWeather.next3hMaxProb}%
+                  </span>
+                  <span className="tt-rm-chip">
+                    💨 {radarWeather.currentWindKmh} km/h
+                  </span>
+                  <span className="tt-rm-chip">
+                    🌇 Luz {radarWeather.sunsetLabel}
+                  </span>
+                  <button
+                    type="button"
+                    className="tt-rm-chip is-gps"
+                    onClick={handleRequestGpsDistance}
+                  >
+                    📍 {userCoords ? 'GPS activo' : 'Distancias'}
+                  </button>
+                </div>
+              )}
+
+              {rainyClubsCount > 0 && dryAlternativeClubs.length > 0 && (
+                <div className="tt-dry-rescue-strip">
+                  <span>☀️ Sedes secas disponibles hoy:</span>
+                  <div className="tt-dry-rescue-links">
+                    {dryAlternativeClubs.slice(0, 3).map((alt) => (
+                      <a
+                        key={alt.id}
+                        href={alt.mapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="tt-dry-rescue-pill"
+                      >
+                        {alt.shortName}
+                        {alt.distanceKm !== null ? ` (${alt.distanceKm} km)` : ''} · Maps ↗
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
           {quickRainOpen && (
             <div className="tt-quick-rain-drawer tt-sd-enter">
               <div className="tt-qrd-head">
-                <strong>Reporte rápido en 1 toque (+3 💎 · avisa a partidos de hoy)</strong>
+                <strong>Reportar estado en sede (+3 💎 · avisa a partidos de hoy)</strong>
                 <button
                   type="button"
                   className="tt-qrd-close"
@@ -1554,26 +1593,6 @@ export default function SedesView({
                     </button>
                   );
                 })}
-              </div>
-            </div>
-          )}
-
-          {rainyClubsCount > 0 && dryAlternativeClubs.length > 0 && (
-            <div className="tt-dry-rescue-strip">
-              <span>☀️ Sedes secas disponibles hoy:</span>
-              <div className="tt-dry-rescue-links">
-                {dryAlternativeClubs.slice(0, 3).map((alt) => (
-                  <a
-                    key={alt.id}
-                    href={alt.mapsUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="tt-dry-rescue-pill"
-                  >
-                    {alt.shortName}
-                    {alt.distanceKm !== null ? ` (${alt.distanceKm} km)` : ''} · Maps ↗
-                  </a>
-                ))}
               </div>
             </div>
           )}
@@ -2912,6 +2931,83 @@ export default function SedesView({
         /* ==================================================================
            1B. RADAR OPEN-METEO HUANCAYO + BOTÓN LLUVIA 1 TOQUE + SEDES SECAS
            ================================================================== */
+
+        .tt-rain-slim-shell {
+          padding: 6px 8px;
+          border-radius: 15px;
+          background: linear-gradient(135deg, rgba(22, 58, 92, 0.56) 0%, rgba(28, 9, 52, 0.94) 100%);
+          border: 1.25px solid rgba(56, 189, 248, 0.38);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 3px 0 #0D0219;
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          color: #FAF9F5;
+        }
+        .tt-sedes-view.is-light .tt-rain-slim-shell {
+          background: linear-gradient(135deg, #EBF7FE 0%, #FFFFFF 100%);
+          border-color: rgba(14, 138, 198, 0.34);
+          color: #1E0734;
+          box-shadow: inset 0 1px 0 #FFFFFF, 0 3px 0 #C7DDF0;
+        }
+        .tt-rain-slim-bar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+        }
+        .tt-rain-slim-info {
+          flex: 1;
+          min-width: 0;
+          min-height: 32px;
+          padding: 0 4px;
+          display: flex;
+          align-items: center;
+          gap: 7px;
+          background: transparent;
+          color: inherit;
+          text-align: left;
+          cursor: pointer;
+        }
+        .tt-rain-slim-dot {
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          background: #38BDF8;
+          box-shadow: 0 0 8px rgba(56, 189, 248, 0.85);
+          flex-shrink: 0;
+        }
+        .tt-rain-slim-txt {
+          font-size: 0.74rem;
+          font-weight: 700;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .tt-rain-slim-txt b {
+          font-weight: 900;
+        }
+        .tt-rain-slim-chev {
+          font-size: 0.72rem;
+          opacity: 0.78;
+          flex-shrink: 0;
+        }
+        .tt-rain-expand-body {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          padding-top: 6px;
+          border-top: 1px solid rgba(255, 255, 255, 0.12);
+        }
+        .tt-sedes-view.is-light .tt-rain-expand-body {
+          border-top-color: rgba(30, 7, 52, 0.12);
+        }
+        .tt-rain-expand-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+        }
+
         .tt-rain-radar-bar {
           padding: 13px 14px;
           border-radius: 20px;
