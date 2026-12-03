@@ -59,6 +59,16 @@ import {
   computeWeeklyMatchGems,
   getPreMatchUploadLock,
 } from '../utils/circuitLogicGuards';
+import {
+  RAIN_PAUSE_MAX_DAYS,
+  evaluateRainShieldEligibility,
+  fetchHuancayoRadarWeather,
+  findDryAlternativeClubs,
+  getRainPauseMeta,
+  isMatchRainPausedActive,
+  releaseScreenWakeLock,
+  requestScreenWakeLock,
+} from '../utils/rainShieldAndNative';
 
 
 /* ==========================================================================
@@ -99,6 +109,9 @@ function isPendingChallengeExpired(ch) {
 
 function classifyChallengeTimeBucket(ch, todayPeruIso) {
   if (!ch) return 'PASADOS';
+  if (isMatchRainPausedActive(ch) && ch.status !== 'FINISHED' && ch.status !== 'DECLINED') {
+    return 'HOY';
+  }
   if (
     ch.status === 'FINISHED' ||
     ch.status === 'EXPIRED_NO_RESULT' ||
@@ -197,6 +210,7 @@ export default function RetosView({
   onCancelOpenSlot,
   onClaimOpenSlot,
   onFairCancelChallenge,
+  onRainShieldAction,
   onTrackSponsorImpression,
   onTrackSponsorClick,
   quickChallengeRival = null,
@@ -240,10 +254,26 @@ export default function RetosView({
   const [openCourtBoardOpen, setOpenCourtBoardOpen] = useState(false);
   const [cancelMatchTarget, setCancelMatchTarget] = useState(null);
 
+  // Escudo de Lluvia (Open-Meteo + 2 caminos + Pausa flexible 7 días) + Wake Lock Modo Árbitro
+  const [radarWeather, setRadarWeather] = useState(null);
+  const [rainShieldTargetId, setRainShieldTargetId] = useState(null);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+  const wakeLockSentinelRef = useRef(null);
+
   const activeOpenCourtSlots = useMemo(
     () => getActiveOpenCourtSlots(openCourtSlots),
     [openCourtSlots]
   );
+
+  useEffect(() => {
+    let alive = true;
+    fetchHuancayoRadarWeather('default', false).then((data) => {
+      if (alive && data) setRadarWeather(data);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!openCourtModalSignal) return;
@@ -357,6 +387,54 @@ export default function RetosView({
     };
   }, [challenges, todayPeruIso]);
 
+  // Escudo de Lluvia: solicitudes pendientes del rival, partidos pausados (7 días) y partidos de hoy
+  const incomingRainRequests = useMemo(() => {
+    if (!currentUser?.id) return [];
+    return (challenges || []).filter((c) => {
+      if (c.status !== 'SCHEDULED' && c.status !== 'IN_PLAY') return false;
+      if (c.playerAId !== currentUser.id && c.playerBId !== currentUser.id) return false;
+      const req = c.liveScore?._meta?.rainRequest;
+      return Boolean(req && req.requestedBy && req.requestedBy !== currentUser.id);
+    });
+  }, [challenges, currentUser?.id]);
+
+  const myRainPausedMatches = useMemo(() => {
+    if (!currentUser?.id) return [];
+    return (challenges || []).filter((c) => {
+      if (c.status === 'FINISHED' || c.status === 'DECLINED') return false;
+      if (c.playerAId !== currentUser.id && c.playerBId !== currentUser.id) return false;
+      return isMatchRainPausedActive(c);
+    });
+  }, [challenges, currentUser?.id]);
+
+  const myRainShieldEligibleToday = useMemo(() => {
+    if (!currentUser?.id) return [];
+    return myBuckets.HOY.filter(
+      (c) =>
+        (c.status === 'SCHEDULED' || c.status === 'IN_PLAY') &&
+        (c.playerAId === currentUser.id || c.playerBId === currentUser.id)
+    );
+  }, [myBuckets.HOY, currentUser?.id]);
+
+  const rainShieldTarget = useMemo(
+    () => (challenges || []).find((c) => c.id === rainShieldTargetId) || null,
+    [challenges, rainShieldTargetId]
+  );
+
+  const rainShieldEval = useMemo(() => {
+    if (!rainShieldTarget) return null;
+    return evaluateRainShieldEligibility({
+      challenge: rainShieldTarget,
+      clubs,
+      radarData: radarWeather,
+    });
+  }, [rainShieldTarget, clubs, radarWeather]);
+
+  const rainShieldDryClubs = useMemo(() => {
+    if (!rainShieldTarget) return [];
+    return findDryAlternativeClubs(rainShieldTarget.clubId, clubs, null);
+  }, [rainShieldTarget, clubs]);
+
   // Salto inteligente: si hoy no hay partidos, prioriza Próximos sin dejar pantalla vacía
   useEffect(() => {
     if (userPickedBoardTabRef.current) return;
@@ -466,7 +544,7 @@ export default function RetosView({
         if (onNotify) onNotify(uploadLock.reason, 'warning');
         return;
       }
-      if (perms.isExpiredNoResult && !isAdmin) {
+      if (perms.isExpiredNoResult && !isAdmin && !isMatchRainPausedActive(ch)) {
         triggerHaptic('warning');
         if (onNotify) {
           onNotify(
@@ -585,7 +663,8 @@ export default function RetosView({
       activeScoreboardId ||
       rescheduleTarget ||
       assignJudgeTarget ||
-      celebrationPayload
+      celebrationPayload ||
+      rainShieldTargetId
     ) {
       return undefined;
     }
@@ -600,6 +679,7 @@ export default function RetosView({
     rescheduleTarget,
     assignJudgeTarget,
     celebrationPayload,
+    rainShieldTargetId,
   ]);
 
   const openCreateChallengeModal = useCallback(
@@ -832,7 +912,7 @@ export default function RetosView({
       if (onNotify) onNotify(preLock.reason, 'warning');
       return;
     }
-    if (!perms.isUploadWindowOpen && !isAdmin) {
+    if (!perms.isUploadWindowOpen && !isAdmin && !isMatchRainPausedActive(activeScoreboardChallenge)) {
       triggerHaptic('warning');
       if (onNotify) {
         onNotify(
@@ -1149,6 +1229,54 @@ export default function RetosView({
     players.length,
   ]);
 
+  // Screen Wake Lock API: mantiene la pantalla encendida automáticamente en Modo Árbitro
+  const isRefereeLiveOpen = Boolean(
+    activeScoreboardChallenge &&
+      activeSbData?.perms?.canJudgeLiveScore &&
+      (scoreModalMode === 'live' || activeSbData?.perms?.isJudge)
+  );
+
+  useEffect(() => {
+    if (!isRefereeLiveOpen) {
+      if (wakeLockSentinelRef.current) {
+        releaseScreenWakeLock(wakeLockSentinelRef.current);
+        wakeLockSentinelRef.current = null;
+      }
+      setWakeLockActive(false);
+      return undefined;
+    }
+
+    let cancelled = false;
+    const acquire = async () => {
+      const sentinel = await requestScreenWakeLock();
+      if (cancelled) {
+        if (sentinel) releaseScreenWakeLock(sentinel);
+        return;
+      }
+      wakeLockSentinelRef.current = sentinel;
+      setWakeLockActive(Boolean(sentinel));
+    };
+
+    acquire();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && !cancelled) {
+        acquire();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (wakeLockSentinelRef.current) {
+        releaseScreenWakeLock(wakeLockSentinelRef.current);
+        wakeLockSentinelRef.current = null;
+      }
+      setWakeLockActive(false);
+    };
+  }, [isRefereeLiveOpen]);
+
   const victoryGemsRange = useMemo(
     () => getMatchVictoryGemsRange(Boolean(currentUser?.isVip)),
     [currentUser?.isVip]
@@ -1285,6 +1413,126 @@ export default function RetosView({
         </div>
       )}
 
+      {/* 2B. ESCUDO DE LLUVIA · CONFIRMACIÓN SOLICITADA POR TU RIVAL (SEGURIDAD 2 CAMINOS) */}
+      {incomingRainRequests.length > 0 &&
+        incomingRainRequests.map((ch) => {
+          const req = ch.liveScore?._meta?.rainRequest;
+          const isPauseReq = req?.mode === 'PAUSE';
+          return (
+            <div key={`rain-req-${ch.id}`} className="tt-rain-confirm-card">
+              <div className="tt-rain-confirm-head">
+                <span className="tt-rain-confirm-kicker">🌧️ ESCUDO DE LLUVIA · CONFIRMACIÓN</span>
+                <strong>
+                  {req?.requestedByName || 'Tu rival'} indica que llueve en {ch.clubName}
+                </strong>
+                <small>
+                  {isPauseReq
+                    ? 'Solicita pausar y guardar el marcador por lluvia (hasta 7 días, sin obligación).'
+                    : 'Solicita salida limpia por lluvia (sin penalidad ni gasto de Comodín).'}
+                </small>
+              </div>
+              <div className="tt-rain-confirm-actions">
+                <button
+                  type="button"
+                  className="tt-btn tt-btn-primary tt-btn-sm"
+                  style={{ flex: 1 }}
+                  onClick={() => {
+                    triggerHaptic('success');
+                    if (onRainShieldAction) {
+                      onRainShieldAction(ch, { action: 'RESPOND_RAIN_CONFIRM', accept: true });
+                    }
+                  }}
+                >
+                  ✓ Sí, llueve ({isPauseReq ? 'pausar 7d' : 'salir limpio'})
+                </button>
+                <button
+                  type="button"
+                  className="tt-btn tt-btn-ghost tt-btn-sm"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    if (onRainShieldAction) {
+                      onRainShieldAction(ch, { action: 'RESPOND_RAIN_CONFIRM', accept: false });
+                    }
+                  }}
+                >
+                  ☀️ Aquí no llueve
+                </button>
+              </div>
+            </div>
+          );
+        })}
+
+      {/* 2C. PARTIDOS PAUSADOS POR LLUVIA (HASTA 7 DÍAS · A LIBRE CONSIDERACIÓN) */}
+      {myRainPausedMatches.length > 0 &&
+        myRainPausedMatches.map((ch) => {
+          const rp = getRainPauseMeta(ch);
+          const rival =
+            playersMap[currentUser?.id === ch.playerAId ? ch.playerBId : ch.playerAId];
+          const s1 = ch.liveScore?.set1 || { a: 0, b: 0 };
+          const s2 = ch.liveScore?.set2 || { a: 0, b: 0 };
+          const scoreTxt = `${s1.a}-${s1.b}${s2.a || s2.b ? `, ${s2.a}-${s2.b}` : ''}`;
+          return (
+            <div key={`rain-pause-${ch.id}`} className="tt-rain-paused-card">
+              <div className="tt-rain-confirm-head">
+                <span className="tt-rain-confirm-kicker">
+                  ⏸ PARTIDO PAUSADO POR LLUVIA · QUEDAN {rp?.daysLeft || RAIN_PAUSE_MAX_DAYS} DÍAS
+                </span>
+                <strong>
+                  vs. {rival?.name || 'Rival'} · {ch.clubName} (Marcador guardado: {scoreTxt})
+                </strong>
+                <small>
+                  A libre consideración de ambos: retomen desde este game, empiecen de 0-0 o
+                  cancelen limpio sin penalidad.
+                </small>
+              </div>
+              <div className="tt-rain-confirm-actions">
+                <button
+                  type="button"
+                  className="tt-btn tt-btn-primary tt-btn-sm"
+                  style={{ flex: 1 }}
+                  onClick={() => {
+                    triggerHaptic('medium');
+                    if (onRainShieldAction) {
+                      onRainShieldAction(ch, { action: 'RESUME_RAIN_PAUSE', resetScore: false });
+                    }
+                    openScoreModal(ch, 'direct');
+                  }}
+                >
+                  ▶ Retomar ({scoreTxt})
+                </button>
+                <button
+                  type="button"
+                  className="tt-btn tt-btn-secondary tt-btn-sm"
+                  onClick={() => {
+                    triggerHaptic('light');
+                    if (onRainShieldAction) {
+                      onRainShieldAction(ch, { action: 'RESUME_RAIN_PAUSE', resetScore: true });
+                    }
+                  }}
+                >
+                  ↺ De 0-0
+                </button>
+                <button
+                  type="button"
+                  className="tt-btn tt-btn-ghost tt-btn-sm"
+                  onClick={() => {
+                    triggerHaptic('info');
+                    if (onRainShieldAction) {
+                      onRainShieldAction(ch, {
+                        action: 'CANCEL_RAIN',
+                        reason: 'Cierre limpio tras pausa por lluvia',
+                        source: 'PAUSE_CLOSE',
+                      });
+                    }
+                  }}
+                >
+                  Cancelar limpio
+                </button>
+              </div>
+            </div>
+          );
+        })}
+
       {/* 3. DOCK 3D TÁCTIL DE 3 SUB-VISTAS */}
       <div className="tt-rt-3d-dock" role="tablist" aria-label="Secciones de Retos">
         <button
@@ -1361,6 +1609,22 @@ export default function RetosView({
               </button>
             ))}
           </div>
+
+          {boardTimeTab === 'HOY' && myRainShieldEligibleToday.length > 0 && (
+            <button
+              type="button"
+              className="tt-rain-shield-slim-btn"
+              onClick={() => {
+                triggerHaptic('medium');
+                setRainShieldTargetId(myRainShieldEligibleToday[0].id);
+              }}
+            >
+              <span>
+                🌧️ <b>Escudo de Lluvia</b> · ¿Llueve en {myRainShieldEligibleToday[0].clubName}?
+              </span>
+              <b>Opciones ›</b>
+            </button>
+          )}
 
           {activeOpenCourtSlots.length > 0 && (
             <button
@@ -1569,6 +1833,22 @@ export default function RetosView({
                   </button>
                 ))}
               </div>
+
+              {myTimeTab === 'HOY' && myRainShieldEligibleToday.length > 0 && (
+                <button
+                  type="button"
+                  className="tt-rain-shield-slim-btn"
+                  onClick={() => {
+                    triggerHaptic('medium');
+                    setRainShieldTargetId(myRainShieldEligibleToday[0].id);
+                  }}
+                >
+                  <span>
+                    🌧️ <b>Escudo de Lluvia</b> · ¿Llueve en {myRainShieldEligibleToday[0].clubName}?
+                  </span>
+                  <b>Reprogramar / Salir ›</b>
+                </button>
+              )}
 
               {activeMyList.length === 0 ? (
                 <EmptyStateCard
@@ -2630,6 +2910,23 @@ export default function RetosView({
                     >
                       Reportar Walkover (Inasistencia)
                     </button>
+
+                    {onRainShieldAction && (
+                      <button
+                        type="button"
+                        className="tt-text-action is-rain"
+                        onClick={() => {
+                          triggerHaptic('medium');
+                          onRainShieldAction(activeScoreboardChallenge, {
+                            action: 'PAUSE_RAIN_7D',
+                            liveScore: activeSbData.effectiveScore,
+                          });
+                          setActiveScoreboardId(null);
+                        }}
+                      >
+                        🌧️ Pausar por lluvia (guardar 7 días)
+                      </button>
+                    )}
                   </div>
 
                   {showWalkoverBox && (
@@ -2676,6 +2973,12 @@ export default function RetosView({
             {activeSbData.perms.canJudgeLiveScore &&
               (scoreModalMode === 'live' || activeSbData.perms.isJudge) && (
                 <div className="tt-mc-controls-wrap">
+                  {wakeLockActive && (
+                    <div className="tt-wakelock-pill">
+                      ☀️ Pantalla siempre encendida activa (Modo Árbitro)
+                    </div>
+                  )}
+
                   {activeSbData.perms.isJudge && (
                     <div className="tt-rule-callout is-ok">
                       <TTIcon name="shield" size={17} />
@@ -3044,6 +3347,23 @@ export default function RetosView({
                     >
                       Reiniciar marcador a 0-0
                     </button>
+
+                    {onRainShieldAction && (
+                      <button
+                        type="button"
+                        className="tt-text-action is-rain"
+                        onClick={() => {
+                          triggerHaptic('medium');
+                          onRainShieldAction(activeScoreboardChallenge, {
+                            action: 'PAUSE_RAIN_7D',
+                            liveScore: activeSbData.liveScore,
+                          });
+                          setActiveScoreboardId(null);
+                        }}
+                      >
+                        🌧️ Pausar por lluvia (7 días)
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
@@ -3059,6 +3379,173 @@ export default function RetosView({
                 </span>
               </div>
             )}
+          </div>
+        )}
+      </ModalPortal>
+
+      {/* MODAL 3: ESCUDO DE LLUVIA HUANCAYO (2 CAMINOS + SEDES SECAS + PAUSA 7 DÍAS) */}
+      <ModalPortal
+        isOpen={Boolean(rainShieldTarget && rainShieldEval)}
+        onClose={() => setRainShieldTargetId(null)}
+        title="Escudo de Lluvia · Huancayo"
+        subtitle={
+          rainShieldTarget
+            ? `${rainShieldTarget.clubName} · ${rainShieldTarget.dateLabel} ${rainShieldTarget.timeLabel}`
+            : ''
+        }
+        icon={<IconBadge name="shield" variant="emerald" size={38} />}
+        isTopLayer
+      >
+        {rainShieldTarget && rainShieldEval && (
+          <div className={`tt-form-stack ${modeClass}`}>
+            {myRainShieldEligibleToday.length > 1 && (
+              <div className="tt-filter-pills-row" style={{ paddingBottom: 2 }}>
+                {myRainShieldEligibleToday.map((m) => {
+                  const rv = playersMap[currentUser?.id === m.playerAId ? m.playerBId : m.playerAId];
+                  return (
+                    <button
+                      key={`rs-pick-${m.id}`}
+                      type="button"
+                      className={`tt-rt-3d-chip ${rainShieldTarget.id === m.id ? 'is-active' : ''}`}
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setRainShieldTargetId(m.id);
+                      }}
+                    >
+                      vs. {rv?.name?.split(' ')[0] || 'Rival'} ({m.timeLabel})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div
+              className={`tt-rule-callout ${
+                rainShieldEval.isVerifiedRain ? 'is-ok' : 'is-warn'
+              }`}
+            >
+              <div style={{ flex: 1 }}>
+                <strong>
+                  {rainShieldEval.isVerifiedRain
+                    ? '✓ Lluvia / Arcilla húmeda verificada'
+                    : '☀️ La sede figura seca en este momento'}
+                </strong>
+                <p style={{ margin: '3px 0 0', fontSize: '0.75rem', opacity: 0.9, lineHeight: 1.4 }}>
+                  {rainShieldEval.sourceLabel}
+                  {!rainShieldEval.isVerifiedRain
+                    ? ' · Para proteger a ambos jugadores, tu solicitud enviará una confirmación rápida a tu rival antes de cancelar.'
+                    : ' · Puedes cambiar de sede seca, pausar el marcador hasta 7 días o cancelar limpio sin gastar Comodín.'}
+                </p>
+              </div>
+            </div>
+
+            {rainShieldDryClubs.length > 0 && (
+              <div className="tt-field-group">
+                <label className="tt-field-label">
+                  1. Rescatar el partido en una sede seca disponible hoy
+                </label>
+                <div className="tt-rain-dry-list">
+                  {rainShieldDryClubs.slice(0, 3).map((alt) => (
+                    <div key={alt.id} className="tt-rain-dry-row">
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <strong>{alt.name}</strong>
+                        <small>{alt.district} · Estado: {alt.conditionKey === 'seco' ? 'Seca ☀️' : 'Húmeda'}</small>
+                      </div>
+                      <a
+                        href={alt.mapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="tt-btn tt-btn-ghost tt-btn-sm"
+                        style={{ textDecoration: 'none' }}
+                      >
+                        Maps ↗
+                      </a>
+                      <button
+                        type="button"
+                        className="tt-btn tt-btn-primary tt-btn-sm"
+                        onClick={() => {
+                          triggerHaptic('success');
+                          if (onRainShieldAction) {
+                            onRainShieldAction(rainShieldTarget, {
+                              action: 'CHANGE_VENUE_DRY',
+                              newClubId: alt.id,
+                              newClubName: alt.name,
+                            });
+                          }
+                          setRainShieldTargetId(null);
+                        }}
+                      >
+                        Mover aquí
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="tt-field-group">
+              <label className="tt-field-label">
+                2. Pausar partido en curso o cancelar limpio por lluvia
+              </label>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <button
+                  type="button"
+                  className="tt-btn tt-btn-secondary"
+                  style={{ width: '100%' }}
+                  onClick={() => {
+                    triggerHaptic('medium');
+                    if (onRainShieldAction) {
+                      if (rainShieldEval.isVerifiedRain) {
+                        onRainShieldAction(rainShieldTarget, {
+                          action: 'PAUSE_RAIN_7D',
+                          liveScore: rainShieldTarget.liveScore,
+                        });
+                      } else {
+                        onRainShieldAction(rainShieldTarget, {
+                          action: 'REQUEST_RAIN_CONFIRM',
+                          mode: 'PAUSE',
+                          note: 'Solicita pausar partido por lluvia (hasta 7 días)',
+                        });
+                      }
+                    }
+                    setRainShieldTargetId(null);
+                  }}
+                >
+                  {rainShieldEval.isVerifiedRain
+                    ? `⏸ Pausar y guardar marcador (hasta ${RAIN_PAUSE_MAX_DAYS} días · sin obligación)`
+                    : '🌧️ Pedir confirmación al rival para pausar (7 días)'}
+                </button>
+
+                <button
+                  type="button"
+                  className="tt-btn tt-btn-primary"
+                  style={{ width: '100%' }}
+                  onClick={() => {
+                    triggerHaptic('medium');
+                    if (onRainShieldAction) {
+                      if (rainShieldEval.isVerifiedRain) {
+                        onRainShieldAction(rainShieldTarget, {
+                          action: 'CANCEL_RAIN',
+                          reason: rainShieldEval.sourceLabel,
+                          source: rainShieldEval.source,
+                        });
+                      } else {
+                        onRainShieldAction(rainShieldTarget, {
+                          action: 'REQUEST_RAIN_CONFIRM',
+                          mode: 'CANCEL',
+                          note: 'Reporta lluvia en cancha para cancelar limpio',
+                        });
+                      }
+                    }
+                    setRainShieldTargetId(null);
+                  }}
+                >
+                  {rainShieldEval.isVerifiedRain
+                    ? '🌧️ Cancelar partido limpio por lluvia (0 Comodín)'
+                    : '🌧️ Pedir confirmación de lluvia al rival (salir limpio)'}
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </ModalPortal>
@@ -4938,7 +5425,6 @@ export default function RetosView({
           font-weight: 800;
         }
 
-
         /* BLOQUE 3B: CANCHA ABIERTA (1 LÍNEA) · CALENDARIO .ICS · LLUVIA · COMPROMISO POSITIVO */
         .tt-oc-slim-strip {
           width: 100%;
@@ -5108,10 +5594,111 @@ export default function RetosView({
           border-color: #00A85B;
           color: #007A44;
         }
-
         .tt-rule-callout.is-warn {
           background: rgba(229, 193, 108, 0.16);
           border: 1.5px solid rgba(229, 193, 108, 0.48);
+        }
+
+        /* ESCUDO DE LLUVIA 2 CAMINOS + PAUSA 7 DÍAS + WAKE LOCK */
+        .tt-rain-confirm-card,
+        .tt-rain-paused-card {
+          padding: 13px 14px;
+          border-radius: 19px;
+          background: linear-gradient(155deg, rgba(14, 165, 233, 0.24) 0%, rgba(28, 9, 52, 0.96) 72%);
+          border: 1.5px solid rgba(56, 189, 248, 0.56);
+          box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 4px 0 #0D0219;
+          color: #FAF9F5;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+        }
+        .tt-rain-paused-card {
+          background: linear-gradient(155deg, rgba(229, 193, 108, 0.2) 0%, rgba(28, 9, 52, 0.96) 72%);
+          border-color: rgba(229, 193, 108, 0.58);
+        }
+        .tt-retos-view.is-light .tt-rain-confirm-card {
+          background: linear-gradient(155deg, #E6F5FE 0%, #FFFFFF 75%);
+          color: #1E0734;
+          box-shadow: inset 0 1px 0 #FFFFFF, 0 4px 0 #C3DDF2;
+        }
+        .tt-retos-view.is-light .tt-rain-paused-card {
+          background: linear-gradient(155deg, #FEF7E0 0%, #FFFFFF 75%);
+          color: #1E0734;
+          box-shadow: inset 0 1px 0 #FFFFFF, 0 4px 0 #DFC684;
+        }
+        .tt-rain-confirm-kicker {
+          display: block;
+          font-size: 0.6rem;
+          font-weight: 900;
+          letter-spacing: 0.08em;
+          color: #7DD3FC;
+        }
+        .tt-rain-paused-card .tt-rain-confirm-kicker { color: #F4DA92; }
+        .tt-retos-view.is-light .tt-rain-confirm-kicker { color: #0369A1; }
+        .tt-retos-view.is-light .tt-rain-paused-card .tt-rain-confirm-kicker { color: #92400E; }
+        .tt-rain-confirm-head strong { display: block; font-size: 0.88rem; margin-top: 2px; }
+        .tt-rain-confirm-head small { display: block; font-size: 0.72rem; opacity: 0.82; margin-top: 2px; line-height: 1.38; }
+        .tt-rain-confirm-actions {
+          display: flex;
+          gap: 7px;
+          flex-wrap: wrap;
+        }
+        .tt-rain-shield-slim-btn {
+          width: 100%;
+          min-height: 40px;
+          padding: 7px 13px;
+          border-radius: 14px;
+          background: linear-gradient(135deg, rgba(14, 165, 233, 0.2) 0%, rgba(28, 9, 52, 0.92) 100%);
+          border: 1.5px solid rgba(56, 189, 248, 0.45);
+          color: #E0F2FE;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          font-size: 0.74rem;
+          cursor: pointer;
+        }
+        .tt-retos-view.is-light .tt-rain-shield-slim-btn {
+          background: linear-gradient(135deg, #E8F6FE 0%, #FFFFFF 100%);
+          border-color: rgba(14, 138, 198, 0.36);
+          color: #0C4A6E;
+        }
+        .tt-rain-dry-list {
+          display: flex;
+          flex-direction: column;
+          gap: 7px;
+        }
+        .tt-rain-dry-row {
+          display: flex;
+          align-items: center;
+          gap: 7px;
+          padding: 9px 10px;
+          border-radius: 13px;
+          background: var(--tt-surface-2);
+          border: 1px solid var(--tt-border);
+        }
+        .tt-rain-dry-row strong { display: block; font-size: 0.8rem; }
+        .tt-rain-dry-row small { display: block; font-size: 0.68rem; color: var(--tt-text-muted); }
+        .tt-wakelock-pill {
+          padding: 7px 11px;
+          border-radius: 11px;
+          background: rgba(229, 193, 108, 0.16);
+          border: 1px solid rgba(229, 193, 108, 0.46);
+          color: #F4DA92;
+          font-size: 0.71rem;
+          font-weight: 800;
+          text-align: center;
+        }
+        .tt-mc-container.is-light .tt-wakelock-pill {
+          background: #FEF3C7;
+          color: #92400E;
+          border-color: #D97706;
+        }
+        .tt-text-action.is-rain {
+          color: #7DD3FC;
+        }
+        .tt-mc-container.is-light .tt-text-action.is-rain {
+          color: #0369A1;
         }
       `}</style>
     </section>
