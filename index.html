@@ -2,17 +2,52 @@
 <html lang="es" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
-    <!-- Inmersión nativa de borde a borde en iPhone (Isla Dinámica + barra gestual) y Android -->
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
 
     <!-- Identidad Oficial TOTAL TENIS -->
-    <title>TOTAL TENIS · Circuito Oficial</title>
+    <title>TOTAL TENIS · Circuito Oficial de Tenis</title>
     <meta
       name="description"
-      content="Ranking oficial, retos en cancha, torneos, sedes con clima en vivo y ecosistema de entrenadores en TOTAL TENIS."
+      content="Ranking oficial ELO, retos en cancha, torneos, sedes con radar de lluvia en vivo y coaches en TOTAL TENIS."
+    />
+    <link rel="canonical" href="https://huancayo-tenis.vercel.app/" />
+
+    <!-- Open Graph / WhatsApp / Facebook / iMessage -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="TOTAL TENIS" />
+    <meta property="og:locale" content="es_PE" />
+    <meta property="og:url" content="https://huancayo-tenis.vercel.app/" />
+    <meta property="og:title" content="TOTAL TENIS · Circuito Oficial de Tenis" />
+    <meta
+      property="og:description"
+      content="Pacta retos oficiales, sube en el Ranking ELO, entra a torneos y revisa el estado de canchas en vivo."
+    />
+    <meta
+      property="og:image"
+      content="https://huancayo-tenis.vercel.app/assets/torneo-apertura.jpg"
+    />
+    <meta
+      property="og:image:secure_url"
+      content="https://huancayo-tenis.vercel.app/assets/torneo-apertura.jpg"
+    />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="TOTAL TENIS · Circuito Oficial de Tenis" />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="TOTAL TENIS · Circuito Oficial de Tenis" />
+    <meta
+      name="twitter:description"
+      content="Pacta retos oficiales, sube en el Ranking ELO, entra a torneos y revisa el estado de canchas en vivo."
+    />
+    <meta
+      name="twitter:image"
+      content="https://huancayo-tenis.vercel.app/assets/torneo-apertura.jpg"
     />
 
     <!-- Color de barra del sistema -->
@@ -30,22 +65,22 @@
     <link rel="icon" type="image/png" href="/assets/logo-total-tenis.png" />
     <link rel="apple-touch-icon" href="/assets/logo-total-tenis.png" />
 
-    <!-- Precarga prioritaria: Logotipo y las 3 portadas del Carrusel de Retos (.png reales en public/assets) -->
+    <!-- Precarga prioritaria: Logotipo y las 3 portadas del Carrusel de Retos -->
     <link rel="preload" as="image" href="/assets/logo-total-tenis.png" fetchpriority="high" />
-    <link rel="preload" as="image" href="/assets/torneo-apertura.png" fetchpriority="high" />
-    <link rel="preload" as="image" href="/assets/torneo-master-top8.png" fetchpriority="high" />
-    <link rel="preload" as="image" href="/assets/torneo-altura.png" fetchpriority="high" />
+    <link rel="preload" as="image" href="/assets/torneo-apertura.jpg" fetchpriority="high" />
+    <link rel="preload" as="image" href="/assets/torneo-master-top8.jpg" />
+    <link rel="preload" as="image" href="/assets/torneo-altura.jpg" />
 
     <!-- OneSignal Web Push SDK v16 (TOTAL TENIS) -->
     <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
     <script>
       window.OneSignalDeferred = window.OneSignalDeferred || [];
-      OneSignalDeferred.push(async function(OneSignal) {
+      OneSignalDeferred.push(async function (OneSignal) {
         await OneSignal.init({
-          appId: "48f44cfa-0872-4a85-aded-bb1e235daea7",
-          serviceWorkerParam: { scope: "/" },
-          serviceWorkerPath: "/OneSignalSDKWorker.js",
-          allowLocalhostAsSecureOrigin: true
+          appId: '48f44cfa-0872-4a85-aded-bb1e235daea7',
+          serviceWorkerParam: { scope: '/' },
+          serviceWorkerPath: '/OneSignalSDKWorker.js',
+          allowLocalhostAsSecureOrigin: true,
         });
       });
     </script>
