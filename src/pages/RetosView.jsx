@@ -64,6 +64,7 @@ import {
   evaluateRainShieldEligibility,
   fetchHuancayoRadarWeather,
   findDryAlternativeClubs,
+  getMatchHourForecast,
   getRainPauseMeta,
   isMatchRainPausedActive,
   releaseScreenWakeLock,
@@ -415,6 +416,78 @@ export default function RetosView({
         (c.playerAId === currentUser.id || c.playerBId === currentUser.id)
     );
   }, [myBuckets.HOY, currentUser?.id]);
+
+  // Vigilancia automática de lluvia para tus próximos partidos (Hoy y Próximos)
+  const proactiveRainAlertMatch = useMemo(() => {
+    if (!currentUser?.id) return null;
+    const candidates = [...myBuckets.HOY, ...myBuckets.PROXIMOS].filter(
+      (c) =>
+        (c.status === 'SCHEDULED' || c.status === 'IN_PLAY') &&
+        (c.playerAId === currentUser.id || c.playerBId === currentUser.id)
+    );
+    for (const ch of candidates) {
+      const clubObj = (clubs || []).find((cl) => cl.id === ch.clubId || cl.name === ch.clubName);
+      const clubCond = String(clubObj?.climaBase?.conditionKey || '').toLowerCase();
+      if (clubCond === 'lluvia' || clubCond === 'llovizna') {
+        return {
+          challenge: ch,
+          level: 'HIGH',
+          text: `Lluvia reportada en ${clubObj?.shortName || ch.clubName} (${ch.dateLabel} · ${ch.timeLabel})`,
+        };
+      }
+      const fc = getMatchHourForecast(radarWeather, ch.scheduledIso || ch.scheduledAt);
+      if (fc && (fc.isRainRisk || fc.prob >= 45)) {
+        return {
+          challenge: ch,
+          level: fc.isRainRisk ? 'HIGH' : 'MEDIUM',
+          text: fc.isRainRisk
+            ? `Alta prob. de lluvia (${fc.prob}% · ${fc.temp}°C) para tu partido (${ch.dateLabel} · ${ch.timeLabel})`
+            : `Posible lluvia (${fc.prob}% · ${fc.temp}°C) para tu partido (${ch.dateLabel} · ${ch.timeLabel})`,
+        };
+      }
+    }
+    return null;
+  }, [myBuckets.HOY, myBuckets.PROXIMOS, currentUser?.id, clubs, radarWeather]);
+
+  // Pronóstico automático al elegir fecha y hora en el modal "Pactar Nuevo Desafío"
+  const newChallengeWeatherHint = useMemo(() => {
+    if (!challengeTarget || !formDate || !formTime) return null;
+    const iso = new Date(`${formDate}T${formTime}:00-05:00`).toISOString();
+    const clubObj = (clubs || []).find((cl) => cl.id === formClubId);
+    const clubCond = String(clubObj?.climaBase?.conditionKey || '').toLowerCase();
+    const isToday = formDate === todayPeruIso;
+
+    if (isToday && (clubCond === 'lluvia' || clubCond === 'llovizna')) {
+      return {
+        tone: 'danger',
+        text: `🌧️ ${clubObj?.shortName || 'Esta sede'} reporta ${clubCond} ahora. Podrás usar el Escudo de Lluvia si persiste.`,
+      };
+    }
+
+    const fc = getMatchHourForecast(radarWeather, iso);
+    if (!fc) {
+      return {
+        tone: 'pending',
+        text: '🛰️ Sin pronóstico horario preciso aún para esa fecha · Seguiremos atentos y te avisaremos si se detecta lluvia al acercarse.',
+      };
+    }
+    if (fc.isRainRisk) {
+      return {
+        tone: 'danger',
+        text: `🌧️ Pronóstico para esa hora: Alta prob. de lluvia (${fc.prob}% · ${fc.temp}°C). Te alertaremos si se confirma.`,
+      };
+    }
+    if (fc.prob >= 30) {
+      return {
+        tone: 'warn',
+        text: `🌦️ Pronóstico para esa hora: Posible lluvia (${fc.prob}% · ${fc.temp}°C). Mantendremos vigilancia activa.`,
+      };
+    }
+    return {
+      tone: 'ok',
+      text: `☀️ Pronóstico para esa hora: Cielo seco (${fc.prob}% prob. lluvia · ${fc.temp}°C).`,
+    };
+  }, [challengeTarget, formDate, formTime, formClubId, clubs, radarWeather, todayPeruIso]);
 
   const rainShieldTarget = useMemo(
     () => (challenges || []).find((c) => c.id === rainShieldTargetId) || null,
@@ -1610,18 +1683,16 @@ export default function RetosView({
             ))}
           </div>
 
-          {boardTimeTab === 'HOY' && myRainShieldEligibleToday.length > 0 && (
+          {proactiveRainAlertMatch && (
             <button
               type="button"
-              className="tt-rain-shield-slim-btn"
+              className={`tt-rain-shield-slim-btn ${proactiveRainAlertMatch.level === 'HIGH' ? 'is-high' : ''}`}
               onClick={() => {
                 triggerHaptic('medium');
-                setRainShieldTargetId(myRainShieldEligibleToday[0].id);
+                setRainShieldTargetId(proactiveRainAlertMatch.challenge.id);
               }}
             >
-              <span>
-                🌧️ <b>Escudo de Lluvia</b> · ¿Llueve en {myRainShieldEligibleToday[0].clubName}?
-              </span>
+              <span>🌧️ {proactiveRainAlertMatch.text}</span>
               <b>Opciones ›</b>
             </button>
           )}
@@ -2446,6 +2517,12 @@ export default function RetosView({
                 </button>
               ))}
             </div>
+
+            {newChallengeWeatherHint && (
+              <div className={`tt-reto-weather-hint is-${newChallengeWeatherHint.tone}`}>
+                {newChallengeWeatherHint.text}
+              </div>
+            )}
 
             <div className="tt-field-group">
               <label className="tt-field-label">Acuerdo de pelotas</label>
@@ -5643,6 +5720,53 @@ export default function RetosView({
           gap: 7px;
           flex-wrap: wrap;
         }
+
+        .tt-rain-shield-slim-btn.is-high {
+          background: linear-gradient(135deg, rgba(239, 68, 68, 0.24) 0%, rgba(28, 9, 52, 0.94) 100%);
+          border-color: rgba(248, 113, 113, 0.62);
+          color: #FECACA;
+        }
+        .tt-retos-view.is-light .tt-rain-shield-slim-btn.is-high {
+          background: linear-gradient(135deg, #FFF1F2 0%, #FFFFFF 100%);
+          border-color: #FB7185;
+          color: #9F1239;
+        }
+        .tt-reto-weather-hint {
+          padding: 9px 11px;
+          border-radius: 12px;
+          font-size: 0.72rem;
+          font-weight: 800;
+          line-height: 1.38;
+        }
+        .tt-reto-weather-hint.is-ok {
+          background: rgba(0, 220, 125, 0.13);
+          border: 1px solid rgba(0, 220, 125, 0.42);
+          color: var(--tt-emerald-text);
+        }
+        .tt-reto-weather-hint.is-warn {
+          background: rgba(229, 193, 108, 0.16);
+          border: 1px solid rgba(229, 193, 108, 0.48);
+          color: #F4DA92;
+        }
+        .tt-form-stack.is-light .tt-reto-weather-hint.is-warn {
+          background: #FEF3C7;
+          color: #92400E;
+        }
+        .tt-reto-weather-hint.is-danger {
+          background: rgba(239, 68, 68, 0.18);
+          border: 1px solid rgba(248, 113, 113, 0.55);
+          color: #FECACA;
+        }
+        .tt-form-stack.is-light .tt-reto-weather-hint.is-danger {
+          background: #FEE2E2;
+          color: #991B1B;
+        }
+        .tt-reto-weather-hint.is-pending {
+          background: rgba(56, 189, 248, 0.12);
+          border: 1px solid rgba(56, 189, 248, 0.36);
+          color: var(--tt-text-muted);
+        }
+
         .tt-rain-shield-slim-btn {
           width: 100%;
           min-height: 40px;
