@@ -3,7 +3,7 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 
 /* ==========================================================================
-   SIMULADOR MULTI-BOT E2E TOTAL ("TODO ES TODO") · v5.1 (24 PRUEBAS) · TOTAL TENIS
+   SIMULADOR MULTI-BOT E2E TOTAL ("TODO ES TODO") · v5.2 (24 PRUEBAS) · TOTAL TENIS
    Construido directamente sobre v4.3 (conserva intactas E2E-01 a E2E-16) +
    8 pruebas nuevas (E2E-17 a E2E-24): Keepalive/Open Graph, Radar compacto
    1 línea en Sedes, Pronóstico Open-Meteo + Escudo de Lluvia, Cancha Abierta,
@@ -48,16 +48,25 @@ async function dismissSplashAndModals(
 ) {
   await page.waitForTimeout(750);
 
-  const enterBtn = page
-    .locator(
-      'button:has-text("Entrar"), button:has-text("Empezar"), button:has-text("Ingresar"), button:has-text("Explorar"), button:has-text("Comenzar")'
-    )
-    .first();
-  if (await enterBtn.isVisible().catch(() => false)) {
-    await enterBtn.click().catch(() => {});
-    await page.waitForTimeout(450);
+  // 1. Cerrar SplashScreen si sigue visible (evita que intercepte clics en Perfil/Dock)
+  for (let spTry = 0; spTry < 4; spTry += 1) {
+    const splashOverlay = page.locator('.tt-splash-screen, .tt-splash-overlay, [class*="splash"]').first();
+    const enterBtn = page
+      .locator(
+        'button:has-text("Entrar a la App"), button:has-text("Entrar"), button:has-text("Empezar"), button:has-text("Ingresar"), button:has-text("Explorar"), button:has-text("Comenzar")'
+      )
+      .first();
+    if (await enterBtn.isVisible().catch(() => false)) {
+      await enterBtn.click({ timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(450);
+    } else if (await splashOverlay.isVisible().catch(() => false)) {
+      await page.waitForTimeout(550);
+    } else {
+      break;
+    }
   }
 
+  // 2. Cerrar cualquier modal encima (EventAnnouncement, Intersticial Sponsor con cuenta regresiva, Tutorial, etc.)
   for (let attempt = 0; attempt < 22; attempt += 1) {
     const dialogs = page.locator('[role="dialog"]');
     const count = await dialogs.count().catch(() => 0);
@@ -77,19 +86,28 @@ async function dismissSplashAndModals(
     }
     if (keepRecoveryModal && ariaLabel.includes('nueva contraseña')) break;
 
+    // Si es un intersticial sponsor con cuenta regresiva ("Cerrar en Xs"), esperar hasta que habilite el botón
+    const lockedInterClose = topDialog.locator('.tt-sp-inter-close[disabled], button[disabled]:has-text("Cerrar en")').first();
+    if (await lockedInterClose.isVisible().catch(() => false)) {
+      await page.waitForTimeout(1200);
+      continue;
+    }
+
     const dismissBtn = topDialog
       .locator(
-        'button:has-text("Revisar más tarde"), button:has-text("Revisar después"), button:has-text("Saltar"), button:has-text("Omitir"), button:has-text("Entendido"), button:has-text("Continuar"), .tt-modal-close-btn, .tt-modal-close, button[aria-label*="Cerrar" i]'
+        'button:has-text("Revisar más tarde"), button:has-text("Revisar después"), button:has-text("Ahora no"), button:has-text("Más tarde"), button:has-text("Continuar a la app"), button:has-text("Saltar"), button:has-text("Omitir"), button:has-text("Entendido"), button:has-text("Continuar"), .tt-sp-inter-close:not([disabled]), .tt-ea-close, .tt-event-close-btn, .tt-modal-close-btn, .tt-modal-close, button[aria-label*="Cerrar" i], button:has-text("Cerrar"), button:has-text("✕")'
       )
       .first();
 
     if (await dismissBtn.isVisible().catch(() => false)) {
       await dismissBtn.click({ timeout: 4000 }).catch(() => {});
-      await page.waitForTimeout(300);
+      await page.waitForTimeout(350);
     } else {
       await page.keyboard.press('Escape').catch(() => {});
-      await page.waitForTimeout(300);
-      break;
+      await page.waitForTimeout(350);
+      if ((await page.locator('[role="dialog"]').count().catch(() => 0)) >= count) {
+        break;
+      }
     }
   }
 }
@@ -171,19 +189,41 @@ async function loginAsDemoIndex(page, botLabel, chipIndex) {
   await dismissSplashAndModals(page);
 
   await clickDockTab(page, /Perfil/i);
-  const openAuthBtn = page
-    .locator('button:has-text("Iniciar Sesión"), button:has-text("Crear Cuenta"), button:has-text("Entrar")')
-    .first();
+  await page.waitForTimeout(450);
 
-  if (await openAuthBtn.isVisible().catch(() => false)) {
-    await openAuthBtn.click({ timeout: 5000 });
-    await page.waitForTimeout(600);
-  } else {
-    const headerLogin = page.locator('header button:has-text("Entrar"), header button:has-text("Acceder")').first();
-    if (await headerLogin.isVisible().catch(() => false)) {
-      await headerLogin.click({ timeout: 5000 });
-      await page.waitForTimeout(600);
+  let authOpened = false;
+  for (let tryAuth = 0; tryAuth < 5; tryAuth += 1) {
+    await dismissSplashAndModals(page);
+    const openAuthBtn = page
+      .locator('main button:has-text("Iniciar Sesión"), main button:has-text("Crear Cuenta"), button:has-text("Iniciar Sesión"), button:has-text("Crear Cuenta")')
+      .first();
+    if (await openAuthBtn.isVisible().catch(() => false)) {
+      try {
+        await openAuthBtn.scrollIntoViewIfNeeded().catch(() => {});
+        await openAuthBtn.click({ timeout: 4500 });
+        await page.waitForTimeout(650);
+        authOpened = true;
+        break;
+      } catch {
+        await dismissSplashAndModals(page);
+      }
+    } else {
+      const headerLogin = page.locator('header button:has-text("Entrar"), header button:has-text("Acceder")').first();
+      if (await headerLogin.isVisible().catch(() => false)) {
+        try {
+          await headerLogin.click({ timeout: 4500 });
+          await page.waitForTimeout(650);
+          authOpened = true;
+          break;
+        } catch {
+          await dismissSplashAndModals(page);
+        }
+      }
     }
+    await page.waitForTimeout(450);
+  }
+  if (!authOpened) {
+    await takeShot(page, `00-debug-login-bloqueado-${botLabel.replace(/\s+/g, '')}.png`);
   }
 
   const demoChips = page.locator('.tt-demo-chip');
@@ -361,7 +401,7 @@ async function acceptIncomingChallengeOnB(pageB, challengerFirstName) {
 }
 
 async function runFullSuite() {
-  console.log(`🤖 Iniciando Simulador E2E TOTAL ("TODO ES TODO" v5.1 · 24 pruebas) contra: ${TARGET_URL}`);
+  console.log(`🤖 Iniciando Simulador E2E TOTAL ("TODO ES TODO" v5.2 · 24 pruebas) contra: ${TARGET_URL}`);
   const browser = await chromium.launch({ headless: true });
 
   const botA = await createBotContext(browser, 'Bot-A');
@@ -1539,7 +1579,7 @@ async function runFullSuite() {
   const healthPct = totalCount > 0 ? Math.round((passedCount / totalCount) * 100) : 0;
 
   const mdLines = [
-    `# 🤖 Reporte Simulador Multi-Bot E2E TOTAL ("TODO ES TODO" v5.1 · 24 Pruebas) · TOTAL TENIS`,
+    `# 🤖 Reporte Simulador Multi-Bot E2E TOTAL ("TODO ES TODO" v5.2 · 24 Pruebas) · TOTAL TENIS`,
     `- **URL probada:** ${TARGET_URL}`,
     `- **Salud E2E Global:** **${passedCount}/${totalCount} pruebas aprobadas (${healthPct}%)**`,
     `- **Errores JS (pageerror):** ${pageErrors.length}`,
