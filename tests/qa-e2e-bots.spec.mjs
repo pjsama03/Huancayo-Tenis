@@ -3,7 +3,7 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 
 /* ==========================================================================
-   SIMULADOR MULTI-BOT E2E TOTAL ("TODO ES TODO") · v5.2 (24 PRUEBAS) · TOTAL TENIS
+   SIMULADOR MULTI-BOT E2E TOTAL ("TODO ES TODO") · v5.3 (24 PRUEBAS) · TOTAL TENIS
    Construido directamente sobre v4.3 (conserva intactas E2E-01 a E2E-16) +
    8 pruebas nuevas (E2E-17 a E2E-24): Keepalive/Open Graph, Radar compacto
    1 línea en Sedes, Pronóstico Open-Meteo + Escudo de Lluvia, Cancha Abierta,
@@ -401,7 +401,7 @@ async function acceptIncomingChallengeOnB(pageB, challengerFirstName) {
 }
 
 async function runFullSuite() {
-  console.log(`🤖 Iniciando Simulador E2E TOTAL ("TODO ES TODO" v5.2 · 24 pruebas) contra: ${TARGET_URL}`);
+  console.log(`🤖 Iniciando Simulador E2E TOTAL ("TODO ES TODO" v5.3 · 24 pruebas) contra: ${TARGET_URL}`);
   const browser = await chromium.launch({ headless: true });
 
   const botA = await createBotContext(browser, 'Bot-A');
@@ -559,19 +559,20 @@ async function runFullSuite() {
     }
 
     // ======================================================================
-    // E2E-06 & E2E-07: CANDADO 7-7 + IMPUGNACIÓN CON MOTIVO + CONGELAMIENTO
+    // E2E-06, E2E-08 y E2E-07: CANDADO PRE-PARTIDO + 7-7 + ÁRBITRO + IMPUGNACIÓN
     // ======================================================================
-    try {
-      let blocked77 = false;
-      let disputedOk = false;
-      let frozenNoReupload = false;
-      let usedModalDispute = false;
+    let directScoreSentToB = false;
+    let preMatchLockVerified = false;
+    let blocked77Direct = false;
+    let blockedSetOverflowLive = false;
 
+    // 1) E2E-06A: Comprobar candado pre-partido real en el duelo a +96h de E2E-02/05
+    try {
       if (accept1.ok) {
         await botA.page.reload({ waitUntil: 'domcontentloaded' });
         await clickDockTab(botA.page, /Retos/i);
         await clickRetosSubTab(botA.page, 'Tus Desafíos');
-        const foundUpload = await findMatchCardAcrossTimeTabs(
+        const foundFutureUpload = await findMatchCardAcrossTimeTabs(
           botA.page,
           (p) =>
             p
@@ -579,23 +580,26 @@ async function runFullSuite() {
               .filter({ hasText: firstB })
               .filter({ hasText: 'Subir Resultado' })
               .first(),
-          ['Hoy', 'Próximos']
+          ['Próximos', 'Hoy']
         );
 
-        if (foundUpload.found) {
-          const uploadBtn = foundUpload.locator.locator('button:has-text("Subir Resultado")').first();
-          await uploadBtn.click({ timeout: 5000 });
-          await botA.page.waitForTimeout(500);
+        if (foundFutureUpload.found) {
+          await foundFutureUpload.locator.locator('button:has-text("Subir Resultado")').first().click({ timeout: 5000 });
+          await botA.page.waitForTimeout(600);
+          const openedDirectInputs = await botA.page.locator('[role="dialog"] .tt-direct-num-input').count().catch(() => 0);
+          const toastVisible = await botA.page.locator('.tt-global-toast').first().isVisible().catch(() => false);
+          preMatchLockVerified = openedDirectInputs === 0 && toastVisible;
 
-          const scoreDlg = botA.page.locator('[role="dialog"]').last();
-          const inputs = scoreDlg.locator('.tt-direct-num-input');
-          if ((await inputs.count()) >= 4) {
+          // Si el partido ya estuviera en ventana abierta, probamos 7-7 directo aquí mismo
+          if (openedDirectInputs >= 4) {
+            const scoreDlg = botA.page.locator('[role="dialog"]').last();
+            const inputs = scoreDlg.locator('.tt-direct-num-input');
             await inputs.nth(0).fill('7');
             await inputs.nth(1).fill('7');
             await inputs.nth(2).fill('6');
             await inputs.nth(3).fill('4');
             await botA.page.waitForTimeout(250);
-            blocked77 = !(await scoreDlg
+            blocked77Direct = !(await scoreDlg
               .locator('button:has-text("Enviar Resultado a mi Rival")')
               .isVisible()
               .catch(() => false));
@@ -604,195 +608,87 @@ async function runFullSuite() {
             await inputs.nth(1).fill('4');
             await inputs.nth(2).fill('6');
             await inputs.nth(3).fill('3');
-            await botA.page.waitForTimeout(350);
-
-            const sendValidBtn = scoreDlg
+            await botA.page.waitForTimeout(300);
+            const sendBtn = scoreDlg
               .locator('button:has-text("Enviar Resultado a mi Rival"), button:has-text("Confirmar Resultado Oficial")')
               .first();
-            if (await sendValidBtn.isVisible().catch(() => false)) {
-              await sendValidBtn.click({ timeout: 5000 });
+            if (await sendBtn.isVisible().catch(() => false)) {
+              await sendBtn.click({ timeout: 5000 });
               await botA.page.waitForTimeout(1500);
-
-              await botB.page.reload({ waitUntil: 'domcontentloaded' });
-              await dismissSplashAndModals(botB.page, { keepScoreConfirm: true });
-              await botB.page.waitForTimeout(600);
-
-              const topScoreDialog = botB.page.locator('[role="dialog"]').last();
-              let clickedDispute = false;
-              if (await topScoreDialog.isVisible().catch(() => false)) {
-                const modalDisputeBtn = topScoreDialog.locator('button:has-text("Impugnar")').first();
-                if (await modalDisputeBtn.isVisible().catch(() => false)) {
-                  await modalDisputeBtn.click({ timeout: 5000 });
-                  clickedDispute = true;
-                }
-              }
-
-              if (!clickedDispute) {
-                await clickDockTab(botB.page, /Retos/i);
-                await clickRetosSubTab(botB.page, 'Tus Desafíos');
-                const cardDisp = await findMatchCardAcrossTimeTabs(
-                  botB.page,
-                  (p) =>
-                    p
-                      .locator('.tt-match-card')
-                      .filter({ hasText: firstA })
-                      .locator('button:has-text("Impugnar")')
-                      .first(),
-                  ['Hoy', 'Próximos']
-                );
-                if (cardDisp.found) {
-                  await cardDisp.locator.click({ timeout: 5000 });
-                  clickedDispute = true;
-                }
-              }
-
-              if (clickedDispute) {
-                await botB.page.waitForTimeout(600);
-                const disputeModal = botB.page.locator('[role="dialog"]').last();
-                const reasonInput = disputeModal.locator('#tt-dispute-reason-text');
-                if (await reasonInput.isVisible().catch(() => false)) {
-                  usedModalDispute = true;
-                  await reasonInput.fill('El segundo set terminó 6-4 a mi favor, solicito revisión.');
-                  const claimedInput = disputeModal.locator('#tt-dispute-claimed-score');
-                  if (await claimedInput.isVisible().catch(() => false)) {
-                    await claimedInput.fill('4-6, 6-4, 10-7');
-                  }
-                  await disputeModal
-                    .locator('button:has-text("Enviar Impugnación al Comité")')
-                    .click({ timeout: 5000 });
-                  await botB.page.waitForTimeout(1500);
-                } else {
-                  await botB.page.waitForTimeout(1200);
-                }
-
-                await clickDockTab(botB.page, /Retos/i);
-                await clickRetosSubTab(botB.page, 'Tus Desafíos');
-                const dispMatch = await findMatchCardAcrossTimeTabs(
-                  botB.page,
-                  (p) => p.locator('.tt-match-card').filter({ hasText: 'EN REVISIÓN' }).first(),
-                  ['Hoy', 'Próximos']
-                );
-                disputedOk = dispMatch.found;
-                const hasReupload = disputedOk
-                  ? await dispMatch.locator
-                      .locator('button:has-text("Subir Resultado")')
-                      .isVisible()
-                      .catch(() => false)
-                  : false;
-                frozenNoReupload = disputedOk && !hasReupload;
-              }
+              directScoreSentToB = true;
             }
           }
         }
       }
 
-      // Nota: si el candado pre-partido (Bloque 3) bloquea subir resultado para un partido a 72h,
-      // creamos un partido de HOY (0.1h) en E2E-06/07 si no abrió el formulario directo.
-      if (!blocked77) {
-        const retoNow = await launchChallengeFromA(botA.page, loginB.name, 0.05, true);
+      // 2) E2E-06B: Intentar partido inmediato (+1 min) esperando el inicio real para abrir formulario directo y probar 7-7
+      if (!blocked77Direct) {
+        const retoNow = await launchChallengeFromA(botA.page, loginB.name, 0.025, true);
         if (retoNow.weatherHint && !lastWeatherHintOnReto) lastWeatherHintOnReto = retoNow.weatherHint;
-        const accNow = retoNow.ok ? await acceptIncomingChallengeOnB(botB.page, firstA) : { ok: false };
-        if (accNow.ok) {
-          await botA.page.reload({ waitUntil: 'domcontentloaded' });
-          await clickDockTab(botA.page, /Retos/i);
-          await clickRetosSubTab(botA.page, 'Tus Desafíos');
-          const foundNow = await findMatchCardAcrossTimeTabs(
-            botA.page,
-            (p) =>
-              p
-                .locator('.tt-match-card')
-                .filter({ hasText: firstB })
-                .filter({ hasText: 'Subir Resultado' })
-                .first(),
-            ['Hoy', 'Próximos']
-          );
-          if (foundNow.found) {
-            await foundNow.locator.locator('button:has-text("Subir Resultado")').first().click({ timeout: 5000 });
-            await botA.page.waitForTimeout(500);
-            const scoreDlg = botA.page.locator('[role="dialog"]').last();
-            const inputs = scoreDlg.locator('.tt-direct-num-input');
-            if ((await inputs.count()) >= 4) {
-              await inputs.nth(0).fill('7');
-              await inputs.nth(1).fill('7');
-              await inputs.nth(2).fill('6');
-              await inputs.nth(3).fill('4');
-              await botA.page.waitForTimeout(250);
-              blocked77 = !(await scoreDlg
-                .locator('button:has-text("Enviar Resultado a mi Rival")')
-                .isVisible()
-                .catch(() => false));
+        if (retoNow.ok) {
+          const accNow = await acceptIncomingChallengeOnB(botB.page, firstA);
+          if (accNow.ok) {
+            const targetStartMs = new Date(`${retoNow.dateStr}T${retoNow.timeStr}:00-05:00`).getTime();
+            const waitMs = targetStartMs - Date.now() + 3000;
+            if (waitMs > 0 && waitMs <= 95000) {
+              await botA.page.waitForTimeout(waitMs);
+            }
+            await botA.page.reload({ waitUntil: 'domcontentloaded' });
+            await clickDockTab(botA.page, /Retos/i);
+            await clickRetosSubTab(botA.page, 'Tus Desafíos');
+            const foundNow = await findMatchCardAcrossTimeTabs(
+              botA.page,
+              (p) =>
+                p
+                  .locator('.tt-match-card')
+                  .filter({ hasText: firstB })
+                  .filter({ hasText: 'Subir Resultado' })
+                  .first(),
+              ['Hoy', 'Próximos']
+            );
+            if (foundNow.found) {
+              await foundNow.locator.locator('button:has-text("Subir Resultado")').first().click({ timeout: 5000 });
+              await botA.page.waitForTimeout(550);
+              const scoreDlg = botA.page.locator('[role="dialog"]').last();
+              const inputs = scoreDlg.locator('.tt-direct-num-input');
+              if ((await inputs.count()) >= 4) {
+                await inputs.nth(0).fill('7');
+                await inputs.nth(1).fill('7');
+                await inputs.nth(2).fill('6');
+                await inputs.nth(3).fill('4');
+                await botA.page.waitForTimeout(250);
+                blocked77Direct = !(await scoreDlg
+                  .locator('button:has-text("Enviar Resultado a mi Rival")')
+                  .isVisible()
+                  .catch(() => false));
 
-              await inputs.nth(0).fill('6');
-              await inputs.nth(1).fill('4');
-              await inputs.nth(2).fill('6');
-              await inputs.nth(3).fill('3');
-              await botA.page.waitForTimeout(350);
-              const sendBtn = scoreDlg
-                .locator('button:has-text("Enviar Resultado a mi Rival"), button:has-text("Confirmar Resultado Oficial")')
-                .first();
-              if (await sendBtn.isVisible().catch(() => false)) {
-                await sendBtn.click({ timeout: 5000 });
-                await botA.page.waitForTimeout(1500);
-
-                await botB.page.reload({ waitUntil: 'domcontentloaded' });
-                await dismissSplashAndModals(botB.page, { keepScoreConfirm: true });
-                await botB.page.waitForTimeout(600);
-                const topDlg = botB.page.locator('[role="dialog"]').last();
-                const mDisp = topDlg.locator('button:has-text("Impugnar")').first();
-                if (await mDisp.isVisible().catch(() => false)) {
-                  await mDisp.click({ timeout: 5000 });
-                  await botB.page.waitForTimeout(600);
-                  const dModal = botB.page.locator('[role="dialog"]').last();
-                  const rIn = dModal.locator('#tt-dispute-reason-text');
-                  if (await rIn.isVisible().catch(() => false)) {
-                    usedModalDispute = true;
-                    await rIn.fill('El segundo set terminó 6-4 a mi favor, solicito revisión.');
-                    const cIn = dModal.locator('#tt-dispute-claimed-score');
-                    if (await cIn.isVisible().catch(() => false)) await cIn.fill('4-6, 6-4, 10-7');
-                    await dModal.locator('button:has-text("Enviar Impugnación al Comité")').click({ timeout: 5000 });
-                    await botB.page.waitForTimeout(1500);
-                  }
-                  await clickDockTab(botB.page, /Retos/i);
-                  await clickRetosSubTab(botB.page, 'Tus Desafíos');
-                  const dispMatch2 = await findMatchCardAcrossTimeTabs(
-                    botB.page,
-                    (p) => p.locator('.tt-match-card').filter({ hasText: 'EN REVISIÓN' }).first(),
-                    ['Hoy', 'Próximos']
-                  );
-                  disputedOk = dispMatch2.found;
-                  const hasReup = disputedOk
-                    ? await dispMatch2.locator.locator('button:has-text("Subir Resultado")').isVisible().catch(() => false)
-                    : false;
-                  frozenNoReupload = disputedOk && !hasReup;
+                await inputs.nth(0).fill('6');
+                await inputs.nth(1).fill('4');
+                await inputs.nth(2).fill('6');
+                await inputs.nth(3).fill('3');
+                await botA.page.waitForTimeout(350);
+                const sendBtn = scoreDlg
+                  .locator('button:has-text("Enviar Resultado a mi Rival"), button:has-text("Confirmar Resultado Oficial")')
+                  .first();
+                if (await sendBtn.isVisible().catch(() => false)) {
+                  await sendBtn.click({ timeout: 5000 });
+                  await botA.page.waitForTimeout(1500);
+                  directScoreSentToB = true;
                 }
               }
             }
           }
         }
       }
-
-      recordStep(
-        'E2E-06',
-        'Candado anti-marcador imposible (bloquea 7-7)',
-        blocked77,
-        blocked77 ? '7-7 bloqueado correctamente.' : 'No se pudo comprobar el bloqueo 7-7.'
-      );
-      recordStep(
-        'E2E-07',
-        'Impugnación con motivo + Congelamiento real EN REVISIÓN',
-        disputedOk && frozenNoReupload,
-        disputedOk && frozenNoReupload
-          ? `Impugnado (${usedModalDispute ? 'con modal de motivo obligatorio' : 'directo'}); tarjeta congelada EN REVISIÓN sin botón de re-subir.`
-          : `Disputed=${disputedOk}, Congelado=${frozenNoReupload}, ModalMotivo=${usedModalDispute}.`,
-        await takeShot(botB.page, '05-disputa-congelada.png')
-      );
     } catch (err) {
-      recordStep('E2E-07', 'Impugnación con motivo + Congelamiento real EN REVISIÓN', false, err?.message || String(err));
+      console.warn('Aviso en E2E-06 prep:', err?.message || err);
     }
 
     // ======================================================================
     // E2E-08: VENTANA < 24H -> DESIGNAR ÁRBITRO (BOT C) + MODO ÁRBITRO
+    // (Se ejecuta antes de E2E-07 para asegurar también un marcador SCORE_PROPOSED real)
     // ======================================================================
+    let judgeScoreProposed = false;
     try {
       let judgeAssigned = false;
       let judgeClosedToReview = false;
@@ -858,11 +754,17 @@ async function runFullSuite() {
           }
 
           await botC.page.waitForTimeout(450);
+          // Comprobar bloqueo automático de sets al llegar a 6-0, 6-0 (impide sumar a 7-0 / 7-7)
+          const enabledPlusLeft = await refDlg.locator('.tt-step-plus:not([disabled])').count().catch(() => 99);
+          const lockedSetHeaders = await refDlg.locator('text=/Cerrado/i').count().catch(() => 0);
+          blockedSetOverflowLive = enabledPlusLeft === 0 && lockedSetHeaders >= 2;
+
           await takeShot(botC.page, '06-modo-arbitro.png');
           if (await closeRefBtn.isVisible().catch(() => false)) {
             await closeRefBtn.click({ timeout: 5000 });
             await botC.page.waitForTimeout(1400);
             judgeClosedToReview = true;
+            judgeScoreProposed = true;
           }
         }
       }
@@ -877,6 +779,106 @@ async function runFullSuite() {
       );
     } catch (err) {
       recordStep('E2E-08', 'Ventana < 24h: Designar Árbitro + Modo Árbitro', false, err?.message || String(err));
+    }
+
+    // Registrar E2E-06 (requiere bloqueo real en vivo: pre-partido + 7-7 directo o auto-cierre de sets)
+    const e2e06Ok = blocked77Direct || (preMatchLockVerified && blockedSetOverflowLive);
+    recordStep(
+      'E2E-06',
+      'Candado pre-partido + Bloqueo anti-marcador imposible (7-7 / sets)',
+      e2e06Ok,
+      `CandadoPrePartido(+96h)=${preMatchLockVerified}, Bloqueo7-7Directo=${blocked77Direct}, AutoCierreSetsEnVivo=${blockedSetOverflowLive}`
+    );
+
+    // ======================================================================
+    // E2E-07: IMPUGNACIÓN CON MOTIVO OBLIGATORIO + CONGELAMIENTO EN REVISIÓN
+    // (Actúa sobre el marcador propuesto en E2E-06 o el cerrado por Árbitro en E2E-08)
+    // ======================================================================
+    try {
+      let disputedOk = false;
+      let frozenNoReupload = false;
+      let usedModalDispute = false;
+
+      if (directScoreSentToB || judgeScoreProposed) {
+        await botB.page.reload({ waitUntil: 'domcontentloaded' });
+        await dismissSplashAndModals(botB.page, { keepScoreConfirm: true });
+        await botB.page.waitForTimeout(700);
+
+        let clickedDispute = false;
+        const topScoreDialog = botB.page.locator('[role="dialog"]').last();
+        if (await topScoreDialog.isVisible().catch(() => false)) {
+          const modalDisputeBtn = topScoreDialog.locator('button:has-text("Impugnar")').first();
+          if (await modalDisputeBtn.isVisible().catch(() => false)) {
+            await modalDisputeBtn.click({ timeout: 5000 });
+            clickedDispute = true;
+          }
+        }
+
+        if (!clickedDispute) {
+          await clickDockTab(botB.page, /Retos/i);
+          await clickRetosSubTab(botB.page, 'Tus Desafíos');
+          const cardDisp = await findMatchCardAcrossTimeTabs(
+            botB.page,
+            (p) =>
+              p
+                .locator('.tt-match-card')
+                .filter({ hasText: firstA })
+                .locator('button:has-text("Impugnar")')
+                .first(),
+            ['Hoy', 'Próximos']
+          );
+          if (cardDisp.found) {
+            await cardDisp.locator.click({ timeout: 5000 });
+            clickedDispute = true;
+          }
+        }
+
+        if (clickedDispute) {
+          await botB.page.waitForTimeout(600);
+          const disputeModal = botB.page.locator('[role="dialog"]').last();
+          const reasonInput = disputeModal.locator('#tt-dispute-reason-text');
+          if (await reasonInput.isVisible().catch(() => false)) {
+            usedModalDispute = true;
+            await reasonInput.fill('El segundo set terminó 6-4 a mi favor, solicito revisión.');
+            const claimedInput = disputeModal.locator('#tt-dispute-claimed-score');
+            if (await claimedInput.isVisible().catch(() => false)) {
+              await claimedInput.fill('4-6, 6-4, 10-7');
+            }
+            await disputeModal
+              .locator('button:has-text("Enviar Impugnación al Comité")')
+              .click({ timeout: 5000 });
+            await botB.page.waitForTimeout(1600);
+          }
+
+          await clickDockTab(botB.page, /Retos/i);
+          await clickRetosSubTab(botB.page, 'Tus Desafíos');
+          const dispMatch = await findMatchCardAcrossTimeTabs(
+            botB.page,
+            (p) => p.locator('.tt-match-card').filter({ hasText: 'EN REVISIÓN' }).first(),
+            ['Hoy', 'Próximos']
+          );
+          disputedOk = dispMatch.found;
+          const hasReupload = disputedOk
+            ? await dispMatch.locator
+                .locator('button:has-text("Subir Resultado")')
+                .isVisible()
+                .catch(() => false)
+            : false;
+          frozenNoReupload = disputedOk && !hasReupload;
+        }
+      }
+
+      recordStep(
+        'E2E-07',
+        'Impugnación con motivo + Congelamiento real EN REVISIÓN',
+        usedModalDispute && disputedOk && frozenNoReupload,
+        usedModalDispute && disputedOk && frozenNoReupload
+          ? 'Impugnado con modal de motivo obligatorio; tarjeta congelada EN REVISIÓN sin botón de re-subir.'
+          : `MarcadorDisponible=${directScoreSentToB || judgeScoreProposed}, ModalMotivo=${usedModalDispute}, Disputed=${disputedOk}, Congelado=${frozenNoReupload}.`,
+        await takeShot(botB.page, '05-disputa-congelada.png')
+      );
+    } catch (err) {
+      recordStep('E2E-07', 'Impugnación con motivo + Congelamiento real EN REVISIÓN', false, err?.message || String(err));
     }
 
     // ======================================================================
@@ -1574,12 +1576,17 @@ async function runFullSuite() {
   // ------------------------------------------------------------------------
   // GENERAR REPORTE MARKDOWN Y JSON
   // ------------------------------------------------------------------------
+  results.sort((a, b) => {
+    const na = Number((a.id.match(/\d+/) || [999])[0]);
+    const nb = Number((b.id.match(/\d+/) || [999])[0]);
+    return na - nb;
+  });
   const passedCount = results.filter((r) => r.passed).length;
   const totalCount = results.length;
   const healthPct = totalCount > 0 ? Math.round((passedCount / totalCount) * 100) : 0;
 
   const mdLines = [
-    `# 🤖 Reporte Simulador Multi-Bot E2E TOTAL ("TODO ES TODO" v5.2 · 24 Pruebas) · TOTAL TENIS`,
+    `# 🤖 Reporte Simulador Multi-Bot E2E TOTAL ("TODO ES TODO" v5.3 · 24 Pruebas) · TOTAL TENIS`,
     `- **URL probada:** ${TARGET_URL}`,
     `- **Salud E2E Global:** **${passedCount}/${totalCount} pruebas aprobadas (${healthPct}%)**`,
     `- **Errores JS (pageerror):** ${pageErrors.length}`,
