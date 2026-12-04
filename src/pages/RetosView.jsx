@@ -2994,10 +2994,24 @@ export default function RetosView({
                         className="tt-text-action is-rain"
                         onClick={() => {
                           triggerHaptic('medium');
-                          onRainShieldAction(activeScoreboardChallenge, {
-                            action: 'PAUSE_RAIN_7D',
-                            liveScore: activeSbData.effectiveScore,
+                          const rainEval = evaluateRainShieldEligibility({
+                            challenge: activeScoreboardChallenge,
+                            clubs,
+                            radarData: radarWeather,
                           });
+                          if (rainEval.isVerifiedRain || isAdmin) {
+                            onRainShieldAction(activeScoreboardChallenge, {
+                              action: 'PAUSE_RAIN_7D',
+                              liveScore: activeSbData.effectiveScore,
+                            });
+                          } else {
+                            onRainShieldAction(activeScoreboardChallenge, {
+                              action: 'REQUEST_RAIN_CONFIRM',
+                              mode: 'PAUSE',
+                              liveScore: activeSbData.effectiveScore,
+                              note: 'Solicita pausar marcador por lluvia (hasta 7 días)',
+                            });
+                          }
                           setActiveScoreboardId(null);
                         }}
                       >
@@ -3431,10 +3445,24 @@ export default function RetosView({
                         className="tt-text-action is-rain"
                         onClick={() => {
                           triggerHaptic('medium');
-                          onRainShieldAction(activeScoreboardChallenge, {
-                            action: 'PAUSE_RAIN_7D',
-                            liveScore: activeSbData.liveScore,
+                          const rainEval = evaluateRainShieldEligibility({
+                            challenge: activeScoreboardChallenge,
+                            clubs,
+                            radarData: radarWeather,
                           });
+                          if (rainEval.isVerifiedRain || activeSbData.perms.isJudge || isAdmin) {
+                            onRainShieldAction(activeScoreboardChallenge, {
+                              action: 'PAUSE_RAIN_7D',
+                              liveScore: activeSbData.liveScore,
+                            });
+                          } else {
+                            onRainShieldAction(activeScoreboardChallenge, {
+                              action: 'REQUEST_RAIN_CONFIRM',
+                              mode: 'PAUSE',
+                              liveScore: activeSbData.liveScore,
+                              note: 'Solicita pausar marcador por lluvia (hasta 7 días)',
+                            });
+                          }
                           setActiveScoreboardId(null);
                         }}
                       >
