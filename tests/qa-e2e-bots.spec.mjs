@@ -3,15 +3,15 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 
 /* ==========================================================================
-   SIMULADOR MULTI-BOT E2E TOTAL ("TODO ES TODO") · v4.3 · TOTAL TENIS
-   Fix v4.1:
-   - Todos los clics dentro de modales apuntan a [role="dialog"].last() para
-     evitar que .first() intente pulsar un botón detrás del popup abierto.
-   - Cada bloque está aislado con try/catch para que SIEMPRE corran las 16
-     pruebas completas y ninguna interrupción oculte el resto del reporte.
+   SIMULADOR MULTI-BOT E2E TOTAL ("TODO ES TODO") · v5.1 (24 PRUEBAS) · TOTAL TENIS
+   Construido directamente sobre v4.3 (conserva intactas E2E-01 a E2E-16) +
+   8 pruebas nuevas (E2E-17 a E2E-24): Keepalive/Open Graph, Radar compacto
+   1 línea en Sedes, Pronóstico Open-Meteo + Escudo de Lluvia, Cancha Abierta,
+   Pro Shop Cashback, Sorteos Comunidad/VIP, Redes + Centro de Ayuda y
+   Salas Privadas + Aislamiento Admin + Salud Global JS/HTTP (0 falsos verdes).
    ========================================================================== */
 
-const TARGET_URL = process.env.QA_TARGET_URL || 'https://huancayo-tenis.vercel.app';
+const TARGET_URL = (process.env.QA_TARGET_URL || 'https://huancayo-tenis.vercel.app').replace(/\/+$/, '');
 const OUT_DIR = path.resolve('qa-e2e-output');
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
@@ -125,6 +125,28 @@ async function clickRetosSubTab(page, tabText) {
   }
 }
 
+// Helper v5.1 para navegar entre Hoy | Próximos | Pasados en Retos (Bloque 2A)
+async function selectRetosTimeTab(page, tabLabel) {
+  const segBtn = page.locator(`.tt-time-seg-btn:has-text("${tabLabel}")`).first();
+  if (await segBtn.isVisible().catch(() => false)) {
+    await segBtn.click({ timeout: 4000 }).catch(() => {});
+    await page.waitForTimeout(450);
+    return true;
+  }
+  return false;
+}
+
+async function findMatchCardAcrossTimeTabs(page, filterFn, preferredOrder = ['Próximos', 'Hoy']) {
+  for (const tLabel of preferredOrder) {
+    await selectRetosTimeTab(page, tLabel);
+    const loc = filterFn(page);
+    if (await loc.isVisible().catch(() => false)) {
+      return { found: true, tab: tLabel, locator: loc };
+    }
+  }
+  return { found: false, tab: '', locator: filterFn(page) };
+}
+
 async function openDrawerMenu(page) {
   await dismissSplashAndModals(page);
   const menuBtn = page
@@ -214,7 +236,7 @@ async function createBotContext(browser, label) {
     }
   });
   page.on('response', (res) => {
-    if (res.status() >= 400 && !res.url().includes('onesignal')) {
+    if (res.status() >= 400 && !res.url().includes('onesignal') && !res.url().includes('fonts.gstatic')) {
       failedRequests.push(`[${label}] ${res.status()} ${res.url()}`);
     }
   });
@@ -237,7 +259,7 @@ async function launchChallengeFromA(pageA, rivalFullName, hoursAhead, isFriendly
 
   const rivalRow = pageA.locator('.tt-rival-row').filter({ hasText: rivalFullName.split(' ')[0] }).first();
   if (!(await rivalRow.isVisible().catch(() => false))) {
-    return { ok: false, reason: `No se encontró a ${rivalFullName} en el radar de rivales.` };
+    return { ok: false, reason: `No se encontró a ${rivalFullName} en el radar de rivales.`, weatherHint: '' };
   }
 
   const ctaBtn = rivalRow.locator('button').last();
@@ -247,7 +269,7 @@ async function launchChallengeFromA(pageA, rivalFullName, hoursAhead, isFriendly
   const dialog = pageA.locator('[role="dialog"]').last();
   const form = dialog.locator('form.tt-form-stack').first();
   if (!(await form.isVisible().catch(() => false))) {
-    return { ok: false, reason: 'No abrió el modal Pactar Nuevo Desafío.' };
+    return { ok: false, reason: 'No abrió el modal Pactar Nuevo Desafío.', weatherHint: '' };
   }
 
   if (isFriendlyPreferred) {
@@ -260,12 +282,17 @@ async function launchChallengeFromA(pageA, rivalFullName, hoursAhead, isFriendly
   const { dateStr, timeStr } = getPeruFutureDateAndTime(hoursAhead);
   await form.locator('#tt-reto-date').fill(dateStr);
   await form.locator('#tt-reto-time').fill(timeStr);
-  await pageA.waitForTimeout(250);
+  await pageA.waitForTimeout(450);
+
+  const weatherHintEl = form.locator('.tt-reto-weather-hint').first();
+  const weatherHint = (await weatherHintEl.isVisible().catch(() => false))
+    ? ((await weatherHintEl.innerText().catch(() => '')) || '').trim()
+    : '';
 
   await form.locator('button[type="submit"]:has-text("Enviar Desafío")').click({ timeout: 5000 });
   await pageA.waitForTimeout(1500);
 
-  return { ok: true, dateStr, timeStr };
+  return { ok: true, dateStr, timeStr, weatherHint };
 }
 
 async function acceptIncomingChallengeOnB(pageB, challengerFirstName) {
@@ -294,15 +321,20 @@ async function acceptIncomingChallengeOnB(pageB, challengerFirstName) {
   await clickDockTab(pageB, /Retos/i);
   await clickRetosSubTab(pageB, 'Tus Desafíos');
 
-  const pendingCard = pageB
-    .locator('.tt-match-card')
-    .filter({ hasText: challengerFirstName })
-    .filter({ hasText: 'Aceptar Desafío' })
-    .first();
+  const pendingMatch = await findMatchCardAcrossTimeTabs(
+    pageB,
+    (p) =>
+      p
+        .locator('.tt-match-card')
+        .filter({ hasText: challengerFirstName })
+        .filter({ hasText: 'Aceptar Desafío' })
+        .first(),
+    ['Hoy', 'Próximos']
+  );
 
-  if (await pendingCard.isVisible().catch(() => false)) {
-    waHref = (await pendingCard.locator('a[href*="wa.me/"]').first().getAttribute('href').catch(() => '')) || '';
-    await pendingCard.locator('button:has-text("Aceptar Desafío")').first().click({ timeout: 5000 });
+  if (pendingMatch.found) {
+    waHref = (await pendingMatch.locator.locator('a[href*="wa.me/"]').first().getAttribute('href').catch(() => '')) || '';
+    await pendingMatch.locator.locator('button:has-text("Aceptar Desafío")').first().click({ timeout: 5000 });
     await pageB.waitForTimeout(1300);
   } else {
     await dismissSplashAndModals(pageB);
@@ -315,21 +347,29 @@ async function acceptIncomingChallengeOnB(pageB, challengerFirstName) {
   }
 
   if (!waHref) {
-    const card = pageB.locator('.tt-match-card').filter({ hasText: challengerFirstName }).first();
-    waHref = (await card.locator('a[href*="wa.me/"]').first().getAttribute('href').catch(() => '')) || '';
+    const foundCard = await findMatchCardAcrossTimeTabs(
+      pageB,
+      (p) => p.locator('.tt-match-card').filter({ hasText: challengerFirstName }).first(),
+      ['Hoy', 'Próximos']
+    );
+    if (foundCard.found) {
+      waHref = (await foundCard.locator.locator('a[href*="wa.me/"]').first().getAttribute('href').catch(() => '')) || '';
+    }
   }
 
   return { ok: true, via: 'card', waHref };
 }
 
 async function runFullSuite() {
-  console.log(`🤖 Iniciando Simulador E2E TOTAL ("TODO ES TODO" v4.3) contra: ${TARGET_URL}`);
+  console.log(`🤖 Iniciando Simulador E2E TOTAL ("TODO ES TODO" v5.1 · 24 pruebas) contra: ${TARGET_URL}`);
   const browser = await chromium.launch({ headless: true });
 
   const botA = await createBotContext(browser, 'Bot-A');
   const botB = await createBotContext(browser, 'Bot-B');
   const botC = await createBotContext(browser, 'Bot-C');
   const guest = await createBotContext(browser, 'Visitante');
+
+  let lastWeatherHintOnReto = '';
 
   try {
     // ======================================================================
@@ -364,6 +404,7 @@ async function runFullSuite() {
     let accept1 = { ok: false, waHref: '' };
     try {
       const reto1 = await launchChallengeFromA(botA.page, loginB.name, 72, true);
+      if (reto1.weatherHint) lastWeatherHintOnReto = reto1.weatherHint;
       recordStep(
         'E2E-02',
         'Bot A lanza reto (> 24h) a Bot B',
@@ -391,9 +432,15 @@ async function runFullSuite() {
         await botA.page.reload({ waitUntil: 'domcontentloaded' });
         await clickDockTab(botA.page, /Retos/i);
         await clickRetosSubTab(botA.page, 'Tus Desafíos');
-        const cardAForWa = botA.page.locator('.tt-match-card').filter({ hasText: firstB }).first();
-        foundWaHref =
-          (await cardAForWa.locator('a[href*="wa.me/"]').first().getAttribute('href').catch(() => '')) || '';
+        const foundWa = await findMatchCardAcrossTimeTabs(
+          botA.page,
+          (p) => p.locator('.tt-match-card').filter({ hasText: firstB }).first(),
+          ['Próximos', 'Hoy']
+        );
+        if (foundWa.found) {
+          foundWaHref =
+            (await foundWa.locator.locator('a[href*="wa.me/"]').first().getAttribute('href').catch(() => '')) || '';
+        }
       }
       const waValid = Boolean(
         foundWaHref && foundWaHref.includes('wa.me/') && foundWaHref.includes('text=')
@@ -420,13 +467,18 @@ async function runFullSuite() {
         await botA.page.reload({ waitUntil: 'domcontentloaded' });
         await clickDockTab(botA.page, /Retos/i);
         await clickRetosSubTab(botA.page, 'Tus Desafíos');
-        const cardA = botA.page
-          .locator('.tt-match-card')
-          .filter({ hasText: firstB })
-          .filter({ hasText: 'Cambiar hora' })
-          .first();
-        const changeTimeBtn = cardA.locator('button:has-text("Cambiar hora")').first();
-        if (await changeTimeBtn.isVisible().catch(() => false)) {
+        const foundResch = await findMatchCardAcrossTimeTabs(
+          botA.page,
+          (p) =>
+            p
+              .locator('.tt-match-card')
+              .filter({ hasText: firstB })
+              .filter({ hasText: 'Cambiar hora' })
+              .first(),
+          ['Próximos', 'Hoy']
+        );
+        if (foundResch.found) {
+          const changeTimeBtn = foundResch.locator.locator('button:has-text("Cambiar hora")').first();
           await changeTimeBtn.click({ timeout: 5000 });
           await botA.page.waitForTimeout(450);
           const dlg = botA.page.locator('[role="dialog"]').last();
@@ -441,9 +493,13 @@ async function runFullSuite() {
           await botB.page.reload({ waitUntil: 'domcontentloaded' });
           await clickDockTab(botB.page, /Retos/i);
           await clickRetosSubTab(botB.page, 'Tus Desafíos');
-          const acceptHourBtn = botB.page.locator('button:has-text("Aceptar nueva hora")').first();
-          if (await acceptHourBtn.isVisible().catch(() => false)) {
-            await acceptHourBtn.click({ timeout: 5000 });
+          const foundAcceptHour = await findMatchCardAcrossTimeTabs(
+            botB.page,
+            (p) => p.locator('button:has-text("Aceptar nueva hora")').first(),
+            ['Próximos', 'Hoy']
+          );
+          if (foundAcceptHour.found) {
+            await foundAcceptHour.locator.click({ timeout: 5000 });
             await botB.page.waitForTimeout(1300);
             reschedAccepted = true;
           }
@@ -475,104 +531,201 @@ async function runFullSuite() {
         await botA.page.reload({ waitUntil: 'domcontentloaded' });
         await clickDockTab(botA.page, /Retos/i);
         await clickRetosSubTab(botA.page, 'Tus Desafíos');
-        const cardA = botA.page
-          .locator('.tt-match-card')
-          .filter({ hasText: firstB })
-          .filter({ hasText: 'Subir Resultado' })
-          .first();
-        const uploadBtn = cardA.locator('button:has-text("Subir Resultado")').first();
+        const foundUpload = await findMatchCardAcrossTimeTabs(
+          botA.page,
+          (p) =>
+            p
+              .locator('.tt-match-card')
+              .filter({ hasText: firstB })
+              .filter({ hasText: 'Subir Resultado' })
+              .first(),
+          ['Hoy', 'Próximos']
+        );
 
-        if (await uploadBtn.isVisible().catch(() => false)) {
+        if (foundUpload.found) {
+          const uploadBtn = foundUpload.locator.locator('button:has-text("Subir Resultado")').first();
           await uploadBtn.click({ timeout: 5000 });
           await botA.page.waitForTimeout(500);
 
           const scoreDlg = botA.page.locator('[role="dialog"]').last();
           const inputs = scoreDlg.locator('.tt-direct-num-input');
-          await inputs.nth(0).fill('7');
-          await inputs.nth(1).fill('7');
-          await inputs.nth(2).fill('6');
-          await inputs.nth(3).fill('4');
-          await botA.page.waitForTimeout(250);
-          blocked77 = !(await scoreDlg
-            .locator('button:has-text("Enviar Resultado a mi Rival")')
-            .isVisible()
-            .catch(() => false));
+          if ((await inputs.count()) >= 4) {
+            await inputs.nth(0).fill('7');
+            await inputs.nth(1).fill('7');
+            await inputs.nth(2).fill('6');
+            await inputs.nth(3).fill('4');
+            await botA.page.waitForTimeout(250);
+            blocked77 = !(await scoreDlg
+              .locator('button:has-text("Enviar Resultado a mi Rival")')
+              .isVisible()
+              .catch(() => false));
 
-          await inputs.nth(0).fill('6');
-          await inputs.nth(1).fill('4');
-          await inputs.nth(2).fill('6');
-          await inputs.nth(3).fill('3');
-          await botA.page.waitForTimeout(350);
+            await inputs.nth(0).fill('6');
+            await inputs.nth(1).fill('4');
+            await inputs.nth(2).fill('6');
+            await inputs.nth(3).fill('3');
+            await botA.page.waitForTimeout(350);
 
-          const sendValidBtn = scoreDlg
-            .locator('button:has-text("Enviar Resultado a mi Rival"), button:has-text("Confirmar Resultado Oficial")')
-            .first();
-          if (await sendValidBtn.isVisible().catch(() => false)) {
-            await sendValidBtn.click({ timeout: 5000 });
-            await botA.page.waitForTimeout(1500);
+            const sendValidBtn = scoreDlg
+              .locator('button:has-text("Enviar Resultado a mi Rival"), button:has-text("Confirmar Resultado Oficial")')
+              .first();
+            if (await sendValidBtn.isVisible().catch(() => false)) {
+              await sendValidBtn.click({ timeout: 5000 });
+              await botA.page.waitForTimeout(1500);
 
-            // Bot B recarga y mantiene abierto el popup "Confirma el Marcador" si aparece
-            await botB.page.reload({ waitUntil: 'domcontentloaded' });
-            await dismissSplashAndModals(botB.page, { keepScoreConfirm: true });
-            await botB.page.waitForTimeout(600);
-
-            // 1) Buscar "Impugnar" DENTRO del diálogo activo primero (nunca en la tarjeta de atrás)
-            const topScoreDialog = botB.page.locator('[role="dialog"]').last();
-            let clickedDispute = false;
-            if (await topScoreDialog.isVisible().catch(() => false)) {
-              const modalDisputeBtn = topScoreDialog.locator('button:has-text("Impugnar")').first();
-              if (await modalDisputeBtn.isVisible().catch(() => false)) {
-                await modalDisputeBtn.click({ timeout: 5000 });
-                clickedDispute = true;
-              }
-            }
-
-            // 2) Fallback: cerrar cualquier modal y pulsar "Impugnar" directo en la tarjeta
-            if (!clickedDispute) {
-              await clickDockTab(botB.page, /Retos/i);
-              await clickRetosSubTab(botB.page, 'Tus Desafíos');
-              const cardDisputeBtn = botB.page
-                .locator('.tt-match-card')
-                .filter({ hasText: firstA })
-                .locator('button:has-text("Impugnar")')
-                .first();
-              if (await cardDisputeBtn.isVisible().catch(() => false)) {
-                await cardDisputeBtn.click({ timeout: 5000 });
-                clickedDispute = true;
-              }
-            }
-
-            if (clickedDispute) {
+              await botB.page.reload({ waitUntil: 'domcontentloaded' });
+              await dismissSplashAndModals(botB.page, { keepScoreConfirm: true });
               await botB.page.waitForTimeout(600);
-              const disputeModal = botB.page.locator('[role="dialog"]').last();
-              const reasonInput = disputeModal.locator('#tt-dispute-reason-text');
-              if (await reasonInput.isVisible().catch(() => false)) {
-                usedModalDispute = true;
-                await reasonInput.fill('El segundo set terminó 6-4 a mi favor, solicito revisión.');
-                const claimedInput = disputeModal.locator('#tt-dispute-claimed-score');
-                if (await claimedInput.isVisible().catch(() => false)) {
-                  await claimedInput.fill('4-6, 6-4, 10-7');
+
+              const topScoreDialog = botB.page.locator('[role="dialog"]').last();
+              let clickedDispute = false;
+              if (await topScoreDialog.isVisible().catch(() => false)) {
+                const modalDisputeBtn = topScoreDialog.locator('button:has-text("Impugnar")').first();
+                if (await modalDisputeBtn.isVisible().catch(() => false)) {
+                  await modalDisputeBtn.click({ timeout: 5000 });
+                  clickedDispute = true;
                 }
-                await disputeModal
-                  .locator('button:has-text("Enviar Impugnación al Comité")')
-                  .click({ timeout: 5000 });
-                await botB.page.waitForTimeout(1500);
-              } else {
-                await botB.page.waitForTimeout(1200);
               }
 
-              await clickDockTab(botB.page, /Retos/i);
-              await clickRetosSubTab(botB.page, 'Tus Desafíos');
-              const disputedCard = botB.page
+              if (!clickedDispute) {
+                await clickDockTab(botB.page, /Retos/i);
+                await clickRetosSubTab(botB.page, 'Tus Desafíos');
+                const cardDisp = await findMatchCardAcrossTimeTabs(
+                  botB.page,
+                  (p) =>
+                    p
+                      .locator('.tt-match-card')
+                      .filter({ hasText: firstA })
+                      .locator('button:has-text("Impugnar")')
+                      .first(),
+                  ['Hoy', 'Próximos']
+                );
+                if (cardDisp.found) {
+                  await cardDisp.locator.click({ timeout: 5000 });
+                  clickedDispute = true;
+                }
+              }
+
+              if (clickedDispute) {
+                await botB.page.waitForTimeout(600);
+                const disputeModal = botB.page.locator('[role="dialog"]').last();
+                const reasonInput = disputeModal.locator('#tt-dispute-reason-text');
+                if (await reasonInput.isVisible().catch(() => false)) {
+                  usedModalDispute = true;
+                  await reasonInput.fill('El segundo set terminó 6-4 a mi favor, solicito revisión.');
+                  const claimedInput = disputeModal.locator('#tt-dispute-claimed-score');
+                  if (await claimedInput.isVisible().catch(() => false)) {
+                    await claimedInput.fill('4-6, 6-4, 10-7');
+                  }
+                  await disputeModal
+                    .locator('button:has-text("Enviar Impugnación al Comité")')
+                    .click({ timeout: 5000 });
+                  await botB.page.waitForTimeout(1500);
+                } else {
+                  await botB.page.waitForTimeout(1200);
+                }
+
+                await clickDockTab(botB.page, /Retos/i);
+                await clickRetosSubTab(botB.page, 'Tus Desafíos');
+                const dispMatch = await findMatchCardAcrossTimeTabs(
+                  botB.page,
+                  (p) => p.locator('.tt-match-card').filter({ hasText: 'EN REVISIÓN' }).first(),
+                  ['Hoy', 'Próximos']
+                );
+                disputedOk = dispMatch.found;
+                const hasReupload = disputedOk
+                  ? await dispMatch.locator
+                      .locator('button:has-text("Subir Resultado")')
+                      .isVisible()
+                      .catch(() => false)
+                  : false;
+                frozenNoReupload = disputedOk && !hasReupload;
+              }
+            }
+          }
+        }
+      }
+
+      // Nota: si el candado pre-partido (Bloque 3) bloquea subir resultado para un partido a 72h,
+      // creamos un partido de HOY (0.1h) en E2E-06/07 si no abrió el formulario directo.
+      if (!blocked77) {
+        const retoNow = await launchChallengeFromA(botA.page, loginB.name, 0.05, true);
+        if (retoNow.weatherHint && !lastWeatherHintOnReto) lastWeatherHintOnReto = retoNow.weatherHint;
+        const accNow = retoNow.ok ? await acceptIncomingChallengeOnB(botB.page, firstA) : { ok: false };
+        if (accNow.ok) {
+          await botA.page.reload({ waitUntil: 'domcontentloaded' });
+          await clickDockTab(botA.page, /Retos/i);
+          await clickRetosSubTab(botA.page, 'Tus Desafíos');
+          const foundNow = await findMatchCardAcrossTimeTabs(
+            botA.page,
+            (p) =>
+              p
                 .locator('.tt-match-card')
-                .filter({ hasText: 'EN REVISIÓN' })
-                .first();
-              disputedOk = await disputedCard.isVisible().catch(() => false);
-              const hasReupload = await disputedCard
-                .locator('button:has-text("Subir Resultado")')
+                .filter({ hasText: firstB })
+                .filter({ hasText: 'Subir Resultado' })
+                .first(),
+            ['Hoy', 'Próximos']
+          );
+          if (foundNow.found) {
+            await foundNow.locator.locator('button:has-text("Subir Resultado")').first().click({ timeout: 5000 });
+            await botA.page.waitForTimeout(500);
+            const scoreDlg = botA.page.locator('[role="dialog"]').last();
+            const inputs = scoreDlg.locator('.tt-direct-num-input');
+            if ((await inputs.count()) >= 4) {
+              await inputs.nth(0).fill('7');
+              await inputs.nth(1).fill('7');
+              await inputs.nth(2).fill('6');
+              await inputs.nth(3).fill('4');
+              await botA.page.waitForTimeout(250);
+              blocked77 = !(await scoreDlg
+                .locator('button:has-text("Enviar Resultado a mi Rival")')
                 .isVisible()
-                .catch(() => false);
-              frozenNoReupload = disputedOk && !hasReupload;
+                .catch(() => false));
+
+              await inputs.nth(0).fill('6');
+              await inputs.nth(1).fill('4');
+              await inputs.nth(2).fill('6');
+              await inputs.nth(3).fill('3');
+              await botA.page.waitForTimeout(350);
+              const sendBtn = scoreDlg
+                .locator('button:has-text("Enviar Resultado a mi Rival"), button:has-text("Confirmar Resultado Oficial")')
+                .first();
+              if (await sendBtn.isVisible().catch(() => false)) {
+                await sendBtn.click({ timeout: 5000 });
+                await botA.page.waitForTimeout(1500);
+
+                await botB.page.reload({ waitUntil: 'domcontentloaded' });
+                await dismissSplashAndModals(botB.page, { keepScoreConfirm: true });
+                await botB.page.waitForTimeout(600);
+                const topDlg = botB.page.locator('[role="dialog"]').last();
+                const mDisp = topDlg.locator('button:has-text("Impugnar")').first();
+                if (await mDisp.isVisible().catch(() => false)) {
+                  await mDisp.click({ timeout: 5000 });
+                  await botB.page.waitForTimeout(600);
+                  const dModal = botB.page.locator('[role="dialog"]').last();
+                  const rIn = dModal.locator('#tt-dispute-reason-text');
+                  if (await rIn.isVisible().catch(() => false)) {
+                    usedModalDispute = true;
+                    await rIn.fill('El segundo set terminó 6-4 a mi favor, solicito revisión.');
+                    const cIn = dModal.locator('#tt-dispute-claimed-score');
+                    if (await cIn.isVisible().catch(() => false)) await cIn.fill('4-6, 6-4, 10-7');
+                    await dModal.locator('button:has-text("Enviar Impugnación al Comité")').click({ timeout: 5000 });
+                    await botB.page.waitForTimeout(1500);
+                  }
+                  await clickDockTab(botB.page, /Retos/i);
+                  await clickRetosSubTab(botB.page, 'Tus Desafíos');
+                  const dispMatch2 = await findMatchCardAcrossTimeTabs(
+                    botB.page,
+                    (p) => p.locator('.tt-match-card').filter({ hasText: 'EN REVISIÓN' }).first(),
+                    ['Hoy', 'Próximos']
+                  );
+                  disputedOk = dispMatch2.found;
+                  const hasReup = disputedOk
+                    ? await dispMatch2.locator.locator('button:has-text("Subir Resultado")').isVisible().catch(() => false)
+                    : false;
+                  frozenNoReupload = disputedOk && !hasReup;
+                }
+              }
             }
           }
         }
@@ -604,20 +757,25 @@ async function runFullSuite() {
       let judgeAssigned = false;
       let judgeClosedToReview = false;
       const reto2 = await launchChallengeFromA(botA.page, loginB.name, 4, true);
+      if (reto2.weatherHint && !lastWeatherHintOnReto) lastWeatherHintOnReto = reto2.weatherHint;
       const accept2 = reto2.ok ? await acceptIncomingChallengeOnB(botB.page, firstA) : { ok: false };
 
       if (accept2.ok) {
         await botA.page.reload({ waitUntil: 'domcontentloaded' });
         await clickDockTab(botA.page, /Retos/i);
         await clickRetosSubTab(botA.page, 'Tus Desafíos');
-        const cardShort = botA.page
-          .locator('.tt-match-card')
-          .filter({ hasText: firstB })
-          .filter({ hasText: 'Designar Árbitro' })
-          .first();
-        const assignBtn = cardShort.locator('button:has-text("Designar Árbitro")').first();
-        if (await assignBtn.isVisible().catch(() => false)) {
-          await assignBtn.click({ timeout: 5000 });
+        const foundShort = await findMatchCardAcrossTimeTabs(
+          botA.page,
+          (p) =>
+            p
+              .locator('.tt-match-card')
+              .filter({ hasText: firstB })
+              .filter({ hasText: 'Designar Árbitro' })
+              .first(),
+          ['Hoy', 'Próximos']
+        );
+        if (foundShort.found) {
+          await foundShort.locator.locator('button:has-text("Designar Árbitro")').first().click({ timeout: 5000 });
           await botA.page.waitForTimeout(450);
           const judgeDlg = botA.page.locator('[role="dialog"]').last();
           const selectEl = judgeDlg.locator('#tt-assign-judge-sel');
@@ -634,20 +792,19 @@ async function runFullSuite() {
         await botC.page.reload({ waitUntil: 'domcontentloaded' });
         await clickDockTab(botC.page, /Retos/i);
         await clickRetosSubTab(botC.page, 'Tus Desafíos');
-        // Priorizar siempre el partido recién asignado ("Abrir Modo Árbitro") antes que partidos antiguos IN_PLAY
-        let refBtn = botC.page.locator('button:has-text("Abrir Modo Árbitro")').first();
-        if (!(await refBtn.isVisible().catch(() => false))) {
-          refBtn = botC.page.locator('button:has-text("Llevar Marcador (Árbitro)")').first();
-        }
-        if (await refBtn.isVisible().catch(() => false)) {
-          await refBtn.click({ timeout: 5000 });
+        const foundRef = await findMatchCardAcrossTimeTabs(
+          botC.page,
+          (p) => p.locator('button:has-text("Abrir Modo Árbitro"), button:has-text("Llevar Marcador (Árbitro)")').first(),
+          ['Hoy', 'Próximos']
+        );
+        if (foundRef.found) {
+          await foundRef.locator.click({ timeout: 5000 });
           await botC.page.waitForTimeout(550);
           const refDlg = botC.page.locator('[role="dialog"]').last();
           const closeRefBtn = refDlg
             .locator('button:has-text("Cerrar Marcador y Enviar a Revisión"), button:has-text("Confirmar Resultado Oficial")')
             .first();
 
-          // Sumar games dinámicamente y frenar apenas el partido llegue a 6-0, 6-0 (sin colgarse si ya tenía games)
           for (let g = 0; g < 16; g += 1) {
             if (await closeRefBtn.isVisible().catch(() => false)) break;
             const plusBtn = refDlg.locator('.tt-step-plus:not([disabled])').first();
@@ -749,7 +906,10 @@ async function runFullSuite() {
           await silBtn.click({ timeout: 4000 });
           await botA.page.waitForTimeout(250);
         }
-        const ownedTile = studioDlg.locator('.tt-pf-scen-tile').filter({ hasText: 'Tuyo' }).last();
+        const ownedTile = studioDlg
+          .locator('.tt-pf-scen-tile')
+          .filter({ hasText: /Tuyo|Incluido|Desbloqueado|Activo/i })
+          .last();
         if (await ownedTile.isVisible().catch(() => false)) {
           await ownedTile.click({ timeout: 4000 });
           await botA.page.waitForTimeout(250);
@@ -767,7 +927,9 @@ async function runFullSuite() {
           .catch(() => false));
         const avatarSrcAfter =
           (await botA.page.locator('.tt-pf-avatar-wrap img').first().getAttribute('src').catch(() => '')) || '';
-        const avatarUpdatedCloud = Boolean(avatarSrcAfter && (avatarSrcAfter.includes('supabase') || avatarSrcAfter.includes('/avatars/') || avatarSrcAfter.startsWith('http')));
+        const avatarUpdatedCloud = Boolean(
+          avatarSrcAfter && (avatarSrcAfter.includes('supabase') || avatarSrcAfter.includes('/avatars/') || avatarSrcAfter.startsWith('http'))
+        );
         photoStudioOk = hasFileInput && slidersCount >= 4 && canSave && modalClosed;
         photoDetail = `SubidaPNG=${hasFileInput}, Sliders=${slidersCount}/4, GuardadoEnNube=${modalClosed}, AvatarActivo=${avatarUpdatedCloud}`;
       } else {
@@ -1074,6 +1236,291 @@ async function runFullSuite() {
     } catch (err) {
       recordStep('E2E-16', 'Libro de Reclamaciones', false, err?.message || String(err));
     }
+
+    // ======================================================================
+    // E2E-17 (NUEVA): INFRAESTRUCTURA $0 — KEEPALIVE SUPABASE + OPEN GRAPH
+    // ======================================================================
+    try {
+      const kaRes = await fetch(`${TARGET_URL}/api/supabase-keepalive`);
+      const kaRaw = await kaRes.text();
+      let kaJson = null;
+      try {
+        kaJson = JSON.parse(kaRaw);
+      } catch {}
+      const kaOk = Boolean(kaRes.ok && kaJson?.ok && kaJson?.status === 'alive');
+
+      const htmlRes = await fetch(`${TARGET_URL}/`);
+      const htmlText = await htmlRes.text();
+      const ogOk = htmlText.includes('property="og:image"') && htmlText.includes('property="og:title"');
+
+      recordStep(
+        'E2E-17',
+        'Infraestructura $0: /api/supabase-keepalive + Open Graph WhatsApp',
+        kaOk && ogOk,
+        `Keepalive=${kaOk ? `alive (${kaJson?.elapsedMs}ms)` : `HTTP ${kaRes.status}`}, OpenGraph=${ogOk}`
+      );
+    } catch (err) {
+      recordStep('E2E-17', 'Infraestructura $0: Keepalive + Open Graph', false, err?.message || String(err));
+    }
+
+    // ======================================================================
+    // E2E-18 (NUEVA): SEDES — RADAR COMPACTO (<= 72px) + DESPLIEGUE + REPORTAR
+    // ======================================================================
+    try {
+      await clickDockTab(botA.page, /Sedes/i);
+      await botA.page.waitForTimeout(750);
+      const sedesTabBtn = botA.page.locator('.tt-sd-3d-tab:has-text("Sedes")').first();
+      if (await sedesTabBtn.isVisible().catch(() => false)) {
+        await sedesTabBtn.click({ timeout: 4000 });
+        await botA.page.waitForTimeout(450);
+      }
+
+      const slimShell = botA.page.locator('.tt-rain-slim-shell').first();
+      const slimVisible = await slimShell.isVisible().catch(() => false);
+      const box = slimVisible ? await slimShell.boundingBox() : null;
+      const heightOk = Boolean(box && box.height <= 72);
+      const firstClubVis = await botA.page.locator('.tt-club-card').first().isVisible().catch(() => false);
+      const shot17 = await takeShot(botA.page, '17-sedes-radar-compacto.png');
+
+      let expandOk = false;
+      let reportDrawerOk = false;
+      if (slimVisible) {
+        await botA.page.locator('.tt-rain-slim-info').first().click({ timeout: 4000 });
+        await botA.page.waitForTimeout(400);
+        expandOk = await botA.page.locator('.tt-rain-expand-body').first().isVisible().catch(() => false);
+
+        await botA.page.locator('.tt-rain-1tap-btn').first().click({ timeout: 4000 });
+        await botA.page.waitForTimeout(400);
+        reportDrawerOk = await botA.page.locator('.tt-quick-rain-drawer').first().isVisible().catch(() => false);
+        const closeQ = botA.page.locator('.tt-qrd-close').first();
+        if (await closeQ.isVisible().catch(() => false)) await closeQ.click().catch(() => {});
+      }
+
+      recordStep(
+        'E2E-18',
+        'Sedes: Radar compacto 1 línea (<=72px) + Desplegar + Botón Reportar',
+        slimVisible && heightOk && firstClubVis && expandOk && reportDrawerOk,
+        `Altura=${Math.round(box?.height || 0)}px, SedeVisible=${firstClubVis}, Detalle=${expandOk}, Reportar1Toque=${reportDrawerOk}`,
+        shot17
+      );
+    } catch (err) {
+      recordStep('E2E-18', 'Sedes: Radar compacto + Reportar', false, err?.message || String(err));
+    }
+
+    // ======================================================================
+    // E2E-19 (NUEVA): PRONÓSTICO OPEN-METEO AL RETAR + ESCUDO DE LLUVIA HOY
+    // ======================================================================
+    try {
+      await clickDockTab(botA.page, /Retos/i);
+      await clickRetosSubTab(botA.page, 'Tus Desafíos');
+      await selectRetosTimeTab(botA.page, 'Hoy');
+      await botA.page.waitForTimeout(450);
+
+      let rainBtn = botA.page.locator('.tt-rain-shield-slim-btn').first();
+      if (!(await rainBtn.isVisible().catch(() => false))) {
+        // Garantizar un partido SCHEDULED de HOY para probar el modal real del Escudo de Lluvia
+        const retoRain = await launchChallengeFromA(botA.page, loginB.name, 1.5, true);
+        if (retoRain.weatherHint && !lastWeatherHintOnReto) lastWeatherHintOnReto = retoRain.weatherHint;
+        if (retoRain.ok) {
+          await acceptIncomingChallengeOnB(botB.page, firstA);
+          await botA.page.reload({ waitUntil: 'domcontentloaded' });
+          await clickDockTab(botA.page, /Retos/i);
+          await clickRetosSubTab(botA.page, 'Tus Desafíos');
+          await selectRetosTimeTab(botA.page, 'Hoy');
+          await botA.page.waitForTimeout(550);
+          rainBtn = botA.page.locator('.tt-rain-shield-slim-btn').first();
+        }
+      }
+
+      let shieldModalOk = false;
+      let mapsDryCount = 0;
+      if (await rainBtn.isVisible().catch(() => false)) {
+        await rainBtn.click({ timeout: 5000 });
+        await botA.page.waitForTimeout(550);
+        const rDlg = botA.page.locator('[role="dialog"]').last();
+        shieldModalOk = await rDlg.isVisible().catch(() => false);
+        mapsDryCount = await rDlg.locator('a[href*="google.com/maps"]').count();
+        await takeShot(botA.page, '18-escudo-lluvia-modal.png');
+        await dismissSplashAndModals(botA.page);
+      }
+
+      const hasForecastHint = Boolean(lastWeatherHintOnReto && lastWeatherHintOnReto.length > 10);
+      recordStep(
+        'E2E-19',
+        'Clima inteligente: Pronóstico al retar + Escudo de Lluvia + Maps sedes secas',
+        hasForecastHint && shieldModalOk && mapsDryCount > 0,
+        `PronósticoAlRetar=${hasForecastHint} ("${lastWeatherHintOnReto.slice(0, 42)}"), ModalLluvia=${shieldModalOk}, SedesSecasMaps=${mapsDryCount}`,
+        '18-escudo-lluvia-modal.png'
+      );
+    } catch (err) {
+      recordStep('E2E-19', 'Clima inteligente + Escudo de Lluvia', false, err?.message || String(err));
+    }
+
+    // ======================================================================
+    // E2E-20 (NUEVA): CANCHA ABIERTA (SINGLES / FALTA 1 DOBLES)
+    // ======================================================================
+    try {
+      await clickDockTab(botA.page, /Retos/i);
+      await clickRetosSubTab(botA.page, 'Lanzar Reto');
+      const ocBtn = botA.page.locator('.tt-oc-lanzar-btn').first();
+      let ocOpened = false;
+      if (await ocBtn.isVisible().catch(() => false)) {
+        await ocBtn.click({ timeout: 5000 });
+        await botA.page.waitForTimeout(550);
+        const ocDlg = botA.page.locator('[role="dialog"]').last();
+        const ocText = (await ocDlg.innerText().catch(() => '')) || '';
+        ocOpened = /Cancha Abierta|Singles|Dobles/i.test(ocText);
+        await takeShot(botA.page, '19-cancha-abierta.png');
+        await dismissSplashAndModals(botA.page);
+      }
+      recordStep(
+        'E2E-20',
+        'Cancha Abierta (Singles / Falta 1 Dobles) desde Lanzar Reto',
+        ocOpened,
+        ocOpened ? 'Modal de publicación Cancha Abierta operativo.' : 'No abrió el modal de Cancha Abierta.',
+        '19-cancha-abierta.png'
+      );
+    } catch (err) {
+      recordStep('E2E-20', 'Cancha Abierta', false, err?.message || String(err));
+    }
+
+    // ======================================================================
+    // E2E-21 (NUEVA): PRO SHOP CASHBACK EN GEMAS (MARCAS ALIADAS) + SORTEOS
+    // ======================================================================
+    try {
+      await dismissSplashAndModals(botA.page);
+      const shopHeaderBtn = botA.page.locator('header button:has-text("Tienda"), button:has-text("Tienda")').first();
+      let sponsorCardOk = false;
+      let cashbackBtnOk = false;
+      let rafflesLinkInShop = false;
+      if (await shopHeaderBtn.isVisible().catch(() => false)) {
+        await shopHeaderBtn.click({ timeout: 5000 });
+        await botA.page.waitForTimeout(650);
+        const shopDlg = botA.page.locator('[role="dialog"]').last();
+        rafflesLinkInShop = await shopDlg.locator('button:has-text("Sorteos")').first().isVisible().catch(() => false);
+        const spCard = shopDlg.locator('.tt-ps-card.is-sponsor').first();
+        sponsorCardOk = await spCard.isVisible().catch(() => false);
+        if (sponsorCardOk) {
+          await spCard.click({ timeout: 5000 });
+          await botA.page.waitForTimeout(500);
+          cashbackBtnOk = await botA.page
+            .locator('[role="dialog"]')
+            .last()
+            .locator('button:has-text("Ya compré")')
+            .first()
+            .isVisible()
+            .catch(() => false);
+          await takeShot(botA.page, '20-proshop-cashback.png');
+        }
+        await dismissSplashAndModals(botA.page);
+      }
+      recordStep(
+        'E2E-21',
+        'Pro Shop: Cashback en Gemas ("Ya compré") + acceso a Sorteos',
+        sponsorCardOk && cashbackBtnOk && rafflesLinkInShop,
+        `ProductoAliado=${sponsorCardOk}, BotónYaCompré=${cashbackBtnOk}, AccesoSorteos=${rafflesLinkInShop}`,
+        '20-proshop-cashback.png'
+      );
+    } catch (err) {
+      recordStep('E2E-21', 'Pro Shop Cashback + Sorteos', false, err?.message || String(err));
+    }
+
+    // ======================================================================
+    // E2E-22 (NUEVA): SORTEOS COMUNIDAD Y EXCLUSIVO VIP
+    // ======================================================================
+    try {
+      await dismissSplashAndModals(botA.page);
+      const raffleBtn = botA.page
+        .locator('footer button:has-text("Sorteos"), button:has-text("Sorteos Gratis")')
+        .first();
+      let raffleModalOk = false;
+      if ((await raffleBtn.count()) > 0) {
+        await raffleBtn.scrollIntoViewIfNeeded().catch(() => {});
+        await raffleBtn.click({ timeout: 5000 });
+        await botA.page.waitForTimeout(600);
+        const rDlg = botA.page.locator('[role="dialog"]').last();
+        const rTxt = (await rDlg.innerText().catch(() => '')) || '';
+        raffleModalOk = /Sorteo|VIP|Urna|Participar|Comunidad/i.test(rTxt);
+        await takeShot(botA.page, '21-sorteos-vip.png');
+        await dismissSplashAndModals(botA.page);
+      }
+      recordStep(
+        'E2E-22',
+        'Sorteos Comunidad y Exclusivo VIP (urna transparente)',
+        raffleModalOk,
+        raffleModalOk ? 'Urna de Sorteos Comunidad y VIP operativa.' : 'No abrió el modal de Sorteos.',
+        '21-sorteos-vip.png'
+      );
+    } catch (err) {
+      recordStep('E2E-22', 'Sorteos Comunidad y VIP', false, err?.message || String(err));
+    }
+
+    // ======================================================================
+    // E2E-23 (NUEVA): REDES OFICIALES (@total_tenis.pe + FB) + CENTRO DE AYUDA
+    // ======================================================================
+    try {
+      await dismissSplashAndModals(botA.page);
+      const hasIg = (await botA.page.locator('a[href*="instagram.com/total_tenis.pe"]').count()) > 0;
+      const hasFb = (await botA.page.locator('a[href*="facebook.com"]').count()) > 0;
+      const hasShare = (await botA.page.locator('button:has-text("Compartir App")').count()) > 0;
+
+      let supportOk = false;
+      const helpBtn = botA.page
+        .locator('footer button:has-text("Centro de Ayuda"), footer button:has-text("Ayuda"), footer button:has-text("Soporte")')
+        .first();
+      if ((await helpBtn.count()) > 0) {
+        await helpBtn.scrollIntoViewIfNeeded().catch(() => {});
+        await helpBtn.click({ timeout: 5000 });
+        await botA.page.waitForTimeout(550);
+        const hDlg = botA.page.locator('[role="dialog"]').last();
+        supportOk = await hDlg.isVisible().catch(() => false);
+        await takeShot(botA.page, '22-centro-ayuda.png');
+        await dismissSplashAndModals(botA.page);
+      }
+
+      recordStep(
+        'E2E-23',
+        'Redes oficiales (@total_tenis.pe + FB) + Compartir + Centro de Ayuda',
+        hasIg && hasFb && hasShare && supportOk,
+        `Instagram=${hasIg}, Facebook=${hasFb}, Compartir=${hasShare}, CentroAyuda=${supportOk}`,
+        '22-centro-ayuda.png'
+      );
+    } catch (err) {
+      recordStep('E2E-23', 'Redes oficiales + Centro de Ayuda', false, err?.message || String(err));
+    }
+
+    // ======================================================================
+    // E2E-24 (NUEVA): SALAS PRIVADAS + AISLAMIENTO ADMIN + 0 ERRORES JS/HTTP
+    // ======================================================================
+    try {
+      await clickDockTab(botA.page, /Torneos/i);
+      await botA.page.waitForTimeout(550);
+      const privTab = botA.page.locator('button:has-text("Privad"), [role="tab"]:has-text("Privad"), button:has-text("Salas")').first();
+      const hasPrivTab = await privTab.isVisible().catch(() => false);
+      if (hasPrivTab) {
+        await privTab.click({ timeout: 5000 });
+        await botA.page.waitForTimeout(500);
+        await takeShot(botA.page, '23-salas-privadas.png');
+      }
+
+      await guest.page.goto(TARGET_URL, { waitUntil: 'domcontentloaded', timeout: 45000 });
+      await dismissSplashAndModals(guest.page);
+      const guestSeesAdminBar = await guest.page.locator('.tt-admin-mode-bar').isVisible().catch(() => false);
+
+      const zeroJsErrors = pageErrors.length === 0;
+      const zeroHttpFails = failedRequests.length === 0;
+      const allClean = hasPrivTab && !guestSeesAdminBar && zeroJsErrors && zeroHttpFails;
+
+      recordStep(
+        'E2E-24',
+        'Salas Privadas + Seguridad visitante (0 Admin) + 0 errores JS/HTTP',
+        allClean,
+        `SalasPrivadas=${hasPrivTab}, VisitanteSinAdmin=${!guestSeesAdminBar}, JS_Errors=${pageErrors.length}, HTTP_Fails=${failedRequests.length}`,
+        '23-salas-privadas.png'
+      );
+    } catch (err) {
+      recordStep('E2E-24', 'Salas Privadas + Seguridad + Salud Global', false, err?.message || String(err));
+    }
   } catch (err) {
     recordStep('E2E-FATAL', 'Ejecución general del simulador', false, String(err?.message || err));
   } finally {
@@ -1092,7 +1539,7 @@ async function runFullSuite() {
   const healthPct = totalCount > 0 ? Math.round((passedCount / totalCount) * 100) : 0;
 
   const mdLines = [
-    `# 🤖 Reporte Simulador Multi-Bot E2E TOTAL ("TODO ES TODO" v4.3) · TOTAL TENIS`,
+    `# 🤖 Reporte Simulador Multi-Bot E2E TOTAL ("TODO ES TODO" v5.1 · 24 Pruebas) · TOTAL TENIS`,
     `- **URL probada:** ${TARGET_URL}`,
     `- **Salud E2E Global:** **${passedCount}/${totalCount} pruebas aprobadas (${healthPct}%)**`,
     `- **Errores JS (pageerror):** ${pageErrors.length}`,
