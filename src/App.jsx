@@ -78,7 +78,6 @@ import {
   RAIN_PAUSE_MAX_DAYS,
   RAIN_PAUSE_MAX_MS,
   getRainPauseMeta,
-  isMatchRainPausedActive,
 } from './utils/rainShieldAndNative';
 import SplashScreen from './components/SplashScreen';
 import HeaderAndDrawer from './components/HeaderAndDrawer';
@@ -2640,10 +2639,11 @@ export default function App() {
       }
 
       if (action === 'REQUEST_RAIN_CONFIRM') {
+        const draftScore = payload.liveScore || baseScore;
         const nextLiveScore = {
-          ...baseScore,
+          ...draftScore,
           _meta: {
-            ...baseMeta,
+            ...(draftScore._meta || baseMeta),
             rainRequest: {
               requestedBy: currentUser.id,
               requestedByName: currentUser.name,
@@ -2796,23 +2796,28 @@ export default function App() {
 
       if (action === 'RESUME_RAIN_PAUSE') {
         const nextScoreBase = payload.resetScore ? Engine.createEmptyLiveScore() : baseScore;
+        const { dateText, timeText } = formatDynamicDateAndTime(nowIso);
         const nextLiveScore = {
           ...nextScoreBase,
           _meta: {
             ...(nextScoreBase._meta || {}),
             rainPause: null,
             rainRequest: null,
+            resumedFromRainAt: nowIso,
           },
         };
         await handleUpdateChallenge(ch.id, {
           status: 'IN_PLAY',
+          scheduledIso: nowIso,
+          dateLabel: dateText,
+          timeLabel: timeText,
           liveScore: nextLiveScore,
         });
         triggerHaptic('success');
         showToast(
           payload.resetScore
-            ? 'Partido reiniciado desde 0-0.'
-            : 'Partido retomado desde el marcador guardado.',
+            ? 'Partido reiniciado desde 0-0 con ventana nueva de 6 h.'
+            : 'Partido retomado desde el marcador guardado (ventana nueva de 6 h).',
           'success'
         );
       }
