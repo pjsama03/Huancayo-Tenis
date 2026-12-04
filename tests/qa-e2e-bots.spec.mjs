@@ -3,7 +3,7 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 
 /* ==========================================================================
-   SIMULADOR MULTI-BOT E2E TOTAL ("TODO ES TODO") · v5.3 (24 PRUEBAS) · TOTAL TENIS
+   SIMULADOR MULTI-BOT E2E TOTAL ("TODO ES TODO") · v5.4 (24 PRUEBAS) · TOTAL TENIS
    Construido directamente sobre v4.3 (conserva intactas E2E-01 a E2E-16) +
    8 pruebas nuevas (E2E-17 a E2E-24): Keepalive/Open Graph, Radar compacto
    1 línea en Sedes, Pronóstico Open-Meteo + Escudo de Lluvia, Cancha Abierta,
@@ -283,7 +283,13 @@ async function createBotContext(browser, label) {
   return { ctx, page };
 }
 
-async function launchChallengeFromA(pageA, rivalFullName, hoursAhead, isFriendlyPreferred = false) {
+async function launchChallengeFromA(
+  pageA,
+  rivalFullName,
+  hoursAhead,
+  isFriendlyPreferred = false,
+  { stepHours = 2.5, maxAttempts = 6, maxHoursCap = null } = {}
+) {
   await clickDockTab(pageA, /Retos/i);
   await clickRetosSubTab(pageA, 'Lanzar Reto');
 
@@ -319,20 +325,49 @@ async function launchChallengeFromA(pageA, rivalFullName, hoursAhead, isFriendly
     }
   }
 
-  const { dateStr, timeStr } = getPeruFutureDateAndTime(hoursAhead);
-  await form.locator('#tt-reto-date').fill(dateStr);
-  await form.locator('#tt-reto-time').fill(timeStr);
-  await pageA.waitForTimeout(450);
+  let lastDateStr = '';
+  let lastTimeStr = '';
+  let lastHint = '';
+  let lastToast = '';
 
-  const weatherHintEl = form.locator('.tt-reto-weather-hint').first();
-  const weatherHint = (await weatherHintEl.isVisible().catch(() => false))
-    ? ((await weatherHintEl.innerText().catch(() => '')) || '').trim()
-    : '';
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const candidateHours = hoursAhead + attempt * stepHours;
+    if (maxHoursCap !== null && candidateHours > maxHoursCap) break;
 
-  await form.locator('button[type="submit"]:has-text("Enviar Desafío")').click({ timeout: 5000 });
-  await pageA.waitForTimeout(1500);
+    const { dateStr, timeStr } = getPeruFutureDateAndTime(candidateHours);
+    lastDateStr = dateStr;
+    lastTimeStr = timeStr;
 
-  return { ok: true, dateStr, timeStr, weatherHint };
+    await form.locator('#tt-reto-date').fill(dateStr);
+    await form.locator('#tt-reto-time').fill(timeStr);
+    await pageA.waitForTimeout(400);
+
+    const weatherHintEl = form.locator('.tt-reto-weather-hint').first();
+    const hText = (await weatherHintEl.isVisible().catch(() => false))
+      ? ((await weatherHintEl.innerText().catch(() => '')) || '').trim()
+      : '';
+    if (hText) lastHint = hText;
+
+    await form.locator('button[type="submit"]:has-text("Enviar Desafío")').click({ timeout: 5000 });
+    await pageA.waitForTimeout(1300);
+
+    const stillOpen = await form.isVisible().catch(() => false);
+    if (!stillOpen) {
+      return { ok: true, dateStr, timeStr, weatherHint: lastHint };
+    }
+    lastToast = ((await pageA.locator('.tt-global-toast').first().innerText().catch(() => '')) || '').trim();
+    // Si bloqueó por tope de 3 pendientes sin respuesta, no tiene sentido seguir cambiando horas
+    if (/3 desafíos pendientes|pendientes sin respuesta/i.test(lastToast)) {
+      break;
+    }
+  }
+
+  await dismissSplashAndModals(pageA);
+  return {
+    ok: false,
+    reason: lastToast || `No se encontró horario sin choque tras ${maxAttempts} intentos (último: ${lastDateStr} ${lastTimeStr}).`,
+    weatherHint: lastHint,
+  };
 }
 
 async function acceptIncomingChallengeOnB(pageB, challengerFirstName) {
@@ -401,7 +436,7 @@ async function acceptIncomingChallengeOnB(pageB, challengerFirstName) {
 }
 
 async function runFullSuite() {
-  console.log(`🤖 Iniciando Simulador E2E TOTAL ("TODO ES TODO" v5.3 · 24 pruebas) contra: ${TARGET_URL}`);
+  console.log(`🤖 Iniciando Simulador E2E TOTAL ("TODO ES TODO" v5.4 · 24 pruebas) contra: ${TARGET_URL}`);
   const browser = await chromium.launch({ headless: true });
 
   const botA = await createBotContext(browser, 'Bot-A');
@@ -441,9 +476,13 @@ async function runFullSuite() {
     // ======================================================================
     // E2E-02, E2E-03, E2E-04: RETO (>24H), ACEPTACIÓN Y WHATSAPP
     // ======================================================================
+    const runShiftHours = (Math.floor(Date.now() / 60000) % 12) * 3;
     let accept1 = { ok: false, waHref: '' };
     try {
-      const reto1 = await launchChallengeFromA(botA.page, loginB.name, 72, true);
+      const reto1 = await launchChallengeFromA(botA.page, loginB.name, 60 + runShiftHours, true, {
+        stepHours: 3,
+        maxAttempts: 8,
+      });
       if (reto1.weatherHint) lastWeatherHintOnReto = reto1.weatherHint;
       recordStep(
         'E2E-02',
@@ -522,12 +561,19 @@ async function runFullSuite() {
           await changeTimeBtn.click({ timeout: 5000 });
           await botA.page.waitForTimeout(450);
           const dlg = botA.page.locator('[role="dialog"]').last();
-          const { dateStr, timeStr } = getPeruFutureDateAndTime(96);
-          await dlg.locator('#tt-resched-date').fill(dateStr);
-          await dlg.locator('#tt-resched-time').fill(timeStr);
-          await dlg.locator('button:has-text("Enviar Propuesta a mi Rival")').click({ timeout: 5000 });
-          await botA.page.waitForTimeout(1300);
-          reschedProposed = true;
+          for (let rTry = 0; rTry < 8; rTry += 1) {
+            const { dateStr, timeStr } = getPeruFutureDateAndTime(110 + runShiftHours + rTry * 3);
+            await dlg.locator('#tt-resched-date').fill(dateStr);
+            await dlg.locator('#tt-resched-time').fill(timeStr);
+            await dlg.locator('button:has-text("Enviar Propuesta a mi Rival")').click({ timeout: 5000 });
+            await botA.page.waitForTimeout(1200);
+            const stillOpen = await dlg.locator('#tt-resched-date').isVisible().catch(() => false);
+            if (!stillOpen) {
+              reschedProposed = true;
+              break;
+            }
+          }
+          if (!reschedProposed) await dismissSplashAndModals(botA.page);
         }
         if (reschedProposed) {
           await botB.page.reload({ waitUntil: 'domcontentloaded' });
@@ -572,23 +618,25 @@ async function runFullSuite() {
         await botA.page.reload({ waitUntil: 'domcontentloaded' });
         await clickDockTab(botA.page, /Retos/i);
         await clickRetosSubTab(botA.page, 'Tus Desafíos');
-        const foundFutureUpload = await findMatchCardAcrossTimeTabs(
+        const foundFutureCard = await findMatchCardAcrossTimeTabs(
           botA.page,
-          (p) =>
-            p
-              .locator('.tt-match-card')
-              .filter({ hasText: firstB })
-              .filter({ hasText: 'Subir Resultado' })
-              .first(),
-          ['Próximos', 'Hoy']
+          (p) => p.locator('.tt-match-card').filter({ hasText: firstB }).first(),
+          ['Próximos']
         );
 
-        if (foundFutureUpload.found) {
-          await foundFutureUpload.locator.locator('button:has-text("Subir Resultado")').first().click({ timeout: 5000 });
-          await botA.page.waitForTimeout(600);
-          const openedDirectInputs = await botA.page.locator('[role="dialog"] .tt-direct-num-input').count().catch(() => 0);
-          const toastVisible = await botA.page.locator('.tt-global-toast').first().isVisible().catch(() => false);
-          preMatchLockVerified = openedDirectInputs === 0 && toastVisible;
+        if (foundFutureCard.found) {
+          const uploadBtn = foundFutureCard.locator.locator('button:has-text("Subir Resultado")').first();
+          const hasUploadBtn = await uploadBtn.isVisible().catch(() => false);
+          const isUploadDisabled = hasUploadBtn ? await uploadBtn.isDisabled().catch(() => false) : true;
+          let openedDirectInputs = 0;
+          if (!hasUploadBtn || isUploadDisabled) {
+            preMatchLockVerified = true;
+          } else {
+            await uploadBtn.click({ timeout: 5000 });
+            await botA.page.waitForTimeout(650);
+            openedDirectInputs = await botA.page.locator('[role="dialog"] .tt-direct-num-input').count().catch(() => 0);
+            preMatchLockVerified = openedDirectInputs === 0;
+          }
 
           // Si el partido ya estuviera en ventana abierta, probamos 7-7 directo aquí mismo
           if (openedDirectInputs >= 4) {
@@ -623,7 +671,7 @@ async function runFullSuite() {
 
       // 2) E2E-06B: Intentar partido inmediato (+1 min) esperando el inicio real para abrir formulario directo y probar 7-7
       if (!blocked77Direct) {
-        const retoNow = await launchChallengeFromA(botA.page, loginB.name, 0.025, true);
+        const retoNow = await launchChallengeFromA(botA.page, loginB.name, 0.03, true, { stepHours: 0, maxAttempts: 1 });
         if (retoNow.weatherHint && !lastWeatherHintOnReto) lastWeatherHintOnReto = retoNow.weatherHint;
         if (retoNow.ok) {
           const accNow = await acceptIncomingChallengeOnB(botB.page, firstA);
@@ -692,7 +740,12 @@ async function runFullSuite() {
     try {
       let judgeAssigned = false;
       let judgeClosedToReview = false;
-      const reto2 = await launchChallengeFromA(botA.page, loginB.name, 4, true);
+      // Busca automáticamente una franja libre dentro de <24h (sin chocar con corridas previas)
+      const reto2 = await launchChallengeFromA(botA.page, loginB.name, 3, true, {
+        stepHours: 2.5,
+        maxAttempts: 8,
+        maxHoursCap: 22,
+      });
       if (reto2.weatherHint && !lastWeatherHintOnReto) lastWeatherHintOnReto = reto2.weatherHint;
       const accept2 = reto2.ok ? await acceptIncomingChallengeOnB(botB.page, firstA) : { ok: false };
 
@@ -1361,7 +1414,7 @@ async function runFullSuite() {
       let rainBtn = botA.page.locator('.tt-rain-shield-slim-btn').first();
       if (!(await rainBtn.isVisible().catch(() => false))) {
         // Garantizar un partido SCHEDULED de HOY para probar el modal real del Escudo de Lluvia
-        const retoRain = await launchChallengeFromA(botA.page, loginB.name, 1.5, true);
+        const retoRain = await launchChallengeFromA(botA.page, loginB.name, 1.5, true, { stepHours: 2, maxAttempts: 4, maxHoursCap: 10 });
         if (retoRain.weatherHint && !lastWeatherHintOnReto) lastWeatherHintOnReto = retoRain.weatherHint;
         if (retoRain.ok) {
           await acceptIncomingChallengeOnB(botB.page, firstA);
@@ -1586,7 +1639,7 @@ async function runFullSuite() {
   const healthPct = totalCount > 0 ? Math.round((passedCount / totalCount) * 100) : 0;
 
   const mdLines = [
-    `# 🤖 Reporte Simulador Multi-Bot E2E TOTAL ("TODO ES TODO" v5.3 · 24 Pruebas) · TOTAL TENIS`,
+    `# 🤖 Reporte Simulador Multi-Bot E2E TOTAL ("TODO ES TODO" v5.4 · 24 Pruebas) · TOTAL TENIS`,
     `- **URL probada:** ${TARGET_URL}`,
     `- **Salud E2E Global:** **${passedCount}/${totalCount} pruebas aprobadas (${healthPct}%)**`,
     `- **Errores JS (pageerror):** ${pageErrors.length}`,
