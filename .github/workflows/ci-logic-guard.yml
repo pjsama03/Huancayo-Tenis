@@ -19,7 +19,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Instalar dependencias
         run: npm ci || npm install
@@ -27,5 +26,5 @@ jobs:
       - name: Verificar compilación de producción (Vite Build)
         run: npm run build
 
-      - name: Ejecutar Guardián de Lógica y Contratos (17 pruebas)
+      - name: Ejecutar Guardián de Lógica y Contratos (18 pruebas)
         run: node tests/qa-logic-audit.mjs
