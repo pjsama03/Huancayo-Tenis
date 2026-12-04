@@ -55,10 +55,30 @@ function toLimaHourKey(date) {
   return `${map.year}-${map.month}-${map.day}T${hh}:00`;
 }
 
+async function loadProjectModule(relPath) {
+  const absPath = path.resolve(ROOT, relPath);
+  try {
+    return await import(`file://${absPath}`);
+  } catch {
+    const esbuild = await import('esbuild');
+    const built = await esbuild.build({
+      entryPoints: [absPath],
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      write: false,
+      logLevel: 'silent',
+    });
+    const code = built.outputFiles[0].text;
+    const b64 = Buffer.from(code, 'utf8').toString('base64');
+    return await import(`data:text/javascript;base64,${b64}`);
+  }
+}
+
 async function main() {
-  const Engine = await import('../src/utils/tenisEngine.js');
-  const Guards = await import('../src/utils/circuitLogicGuards.js');
-  const Rain = await import('../src/utils/rainShieldAndNative.js');
+  const Engine = await loadProjectModule('src/utils/tenisEngine.js');
+  const Guards = await loadProjectModule('src/utils/circuitLogicGuards.js');
+  const Rain = await loadProjectModule('src/utils/rainShieldAndNative.js');
 
   /* ------------------------------------------------------------------------
      BLOQUE A: MOTOR DE TENIS Y ELO (tenisEngine.js)
@@ -297,6 +317,24 @@ async function main() {
     const distTauro = Rain.getDistanceToClubKm(coords, 'club-tauro');
     assert.equal(distSame, 0);
     assert.ok(distTauro > 1 && distTauro < 8, `Distancia esperada 1-8 km, fue ${distTauro}`);
+  });
+
+  await runTest('RAIN-06', 'Lluvia de HOY no marca como lloviendo un partido de dentro de 2 días', () => {
+    const futureCh = {
+      id: 'ch-in-2d',
+      clubId: 'club-country',
+      clubName: 'Country Club Los Huancas',
+      scheduledIso: new Date(Date.now() + 48 * 3600 * 1000).toISOString(),
+    };
+    const wetTodayClubs = [
+      { id: 'club-country', name: 'Country Club Los Huancas', climaBase: { conditionKey: 'lluvia', updatedAt: new Date().toISOString() } },
+    ];
+    const evalFut = Rain.evaluateRainShieldEligibility({
+      challenge: futureCh,
+      clubs: wetTodayClubs,
+      radarData: { isVerifiedRainByRadar: true, past3hRainMm: 4.5, hourlyMap: {} },
+    });
+    assert.equal(evalFut.isVerifiedRain, false, 'Un partido en 48 h no debe heredar la lluvia de hoy');
   });
 
   /* ------------------------------------------------------------------------
