@@ -449,7 +449,7 @@ export default function RetosView({
       }
     }
     return null;
-  }, [myBuckets.HOY, myBuckets.PROXIMOS, currentUser?.id, clubs, radarWeather]);
+  }, [myBuckets.HOY, myBuckets.PROXIMOS, currentUser?.id, clubs, radarWeather, todayPeruIso]);
 
   // Pronóstico automático al elegir fecha y hora en el modal "Pactar Nuevo Desafío"
   const newChallengeWeatherHint = useMemo(() => {
