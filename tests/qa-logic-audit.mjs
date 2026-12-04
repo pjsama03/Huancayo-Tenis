@@ -152,6 +152,12 @@ async function main() {
     assert.equal(Engine.isChallengeExpiredWithoutResult(freshMatch), false);
   });
 
+  await runTest('ENG-06', 'Bloqueo estricto de incremento imposible (6-4 cerrado y 6-6 exige Tie-Break)', () => {
+    assert.equal(Engine.canIncrementRegularGame({ a: 6, b: 4, locked: true }, 'A'), false);
+    assert.equal(Engine.canIncrementRegularGame({ a: 6, b: 6, locked: false }, 'A'), false);
+    assert.equal(Engine.canIncrementRegularGame({ a: 5, b: 5, locked: false }, 'A'), true);
+  });
+
   /* ------------------------------------------------------------------------
      BLOQUE B: GUARDAS DE CIRCUITO (circuitLogicGuards.js)
      ------------------------------------------------------------------------ */
@@ -380,6 +386,30 @@ async function main() {
     assert.ok(html.includes('OneSignalSDK.page.js'), 'index.html debe conservar OneSignal');
     const ka = readRepoFile('api/supabase-keepalive.js');
     assert.ok(ka.includes('app_settings'), 'api/supabase-keepalive.js debe consultar app_settings');
+  });
+
+  await runTest('CTR-06', 'App.jsx blinda Impugnación (anti-sobrescritura FINISHED, forceAdmin y REOPEN 6 h)', () => {
+    const src = readRepoFile('src/App.jsx');
+    const dispIdx = src.indexOf('const handleSubmitDisputeWithReason');
+    assert.ok(dispIdx > 0, 'Debe existir handleSubmitDisputeWithReason');
+    const dispBlock = src.slice(dispIdx, dispIdx + 1200);
+    assert.ok(
+      dispBlock.includes("fresh.status === 'FINISHED'") && dispBlock.includes("fresh.status !== 'SCORE_PROPOSED'"),
+      'handleSubmitDisputeWithReason debe validar que el partido siga en SCORE_PROPOSED'
+    );
+    const reopenIdx = src.indexOf("if (action === 'REOPEN')");
+    assert.ok(reopenIdx > 0, 'onAdminResolveDispute debe manejar REOPEN');
+    const reopenBlock = src.slice(reopenIdx, reopenIdx + 950);
+    assert.ok(reopenBlock.includes('scheduledIso: nowIso'), 'REOPEN debe renovar scheduledIso a nowIso (ventana nueva 6 h)');
+    assert.ok(reopenBlock.includes('forceAdmin: true'), 'REOPEN debe pasar forceAdmin: true para operar incluso desde Vista Jugador');
+  });
+
+  await runTest('CTR-07', 'index.html usa solo rutas .png reales (0 errores 404 por .jpg)', () => {
+    const html = readRepoFile('index.html');
+    assert.ok(!html.includes('/assets/torneo-apertura.jpg'), 'torneo-apertura debe ser .png');
+    assert.ok(!html.includes('/assets/torneo-master-top8.jpg'), 'torneo-master-top8 debe ser .png');
+    assert.ok(!html.includes('/assets/torneo-altura.jpg'), 'torneo-altura debe ser .png');
+    assert.ok(html.includes('/assets/torneo-apertura.png'), 'og:image debe apuntar a /assets/torneo-apertura.png');
   });
 
   /* ------------------------------------------------------------------------
