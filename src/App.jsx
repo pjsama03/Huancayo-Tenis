@@ -1515,7 +1515,7 @@ export default function App() {
   );
 
   const handleUpdateChallenge = useCallback(
-    async (challengeId, patch) => {
+    async (challengeId, patch, options = {}) => {
       if (!requireAuth('modificar un encuentro')) return;
       if (!challengeId || !patch) return;
       const current = challengesRef.current.find((c) => c.id === challengeId);
@@ -1525,8 +1525,9 @@ export default function App() {
         currentUser?.id &&
         (current.playerAId === currentUser.id || current.playerBId === currentUser.id);
       const isJudge = Boolean(currentUser?.id && current.judgeId === currentUser.id);
+      const canActAsAdmin = Boolean(effectiveIsAdmin || (options?.forceAdmin && hasAdminAuthority));
 
-      if (!isParticipant && !isJudge && !effectiveIsAdmin) {
+      if (!isParticipant && !isJudge && !canActAsAdmin) {
         showToast('Solo los contendientes o el Árbitro designado pueden modificar este encuentro.', 'warning');
         return;
       }
@@ -1615,7 +1616,7 @@ export default function App() {
         }
       });
     },
-    [requireAuth, challenges, currentUser, effectiveIsAdmin, showToast]
+    [requireAuth, challenges, currentUser, effectiveIsAdmin, hasAdminAuthority, showToast]
   );
 
   const applyOfficialMatchResult = useCallback(
@@ -2185,6 +2186,23 @@ export default function App() {
       setIsSubmittingDispute(true);
       try {
         await runWithLock(`dispute-score-${ch.id}`, async () => {
+          const fresh = challengesRef.current.find((c) => c.id === ch.id) || ch;
+          if (fresh.status === 'FINISHED') {
+            setDisputeModalTarget(null);
+            showToast('Este marcador ya fue cerrado oficialmente y no puede impugnarse.', 'info');
+            return;
+          }
+          if (fresh.status === 'DISPUTED') {
+            setDisputeModalTarget(null);
+            showToast('Este partido ya está congelado en revisión por el Comité.', 'info');
+            return;
+          }
+          if (fresh.status !== 'SCORE_PROPOSED') {
+            setDisputeModalTarget(null);
+            showToast('Solo se pueden impugnar marcadores en estado pendiente de confirmación.', 'warning');
+            return;
+          }
+
           const disputedAt = new Date().toISOString();
           const disputedByName = currentUser?.name || 'Jugador';
           const disputeInfo = {
@@ -2194,22 +2212,22 @@ export default function App() {
             disputedById: currentUser?.id || '',
             disputedByName,
             disputedAt,
-            proposedById: ch.proposedBy || '',
-            proposedScore: ch.scoreSummary || '',
+            proposedById: fresh.proposedBy || '',
+            proposedScore: fresh.scoreSummary || '',
           };
           const formattedNote = `[${disputeInfo.reasonCategory}] ${disputeInfo.reasonText}${
             disputeInfo.claimedScore ? ` · Marcador reclamado: ${disputeInfo.claimedScore}` : ''
           } — Impugnado por ${disputedByName} (${formatPeruDate(disputedAt, true)})`;
 
           const updated = {
-            ...ch,
+            ...fresh,
             status: 'DISPUTED',
             disputeNote: formattedNote,
             disputeInfo,
             liveScore: {
-              ...(ch.liveScore || {}),
+              ...(fresh.liveScore || {}),
               _meta: {
-                ...(ch.liveScore?._meta || {}),
+                ...(fresh.liveScore?._meta || {}),
                 dispute: disputeInfo,
               },
             },
@@ -4345,16 +4363,20 @@ export default function App() {
         }}
         onAdminResetFloorPoints={handleAdminResetFloorPoints}
         onAdminResolveDispute={async (chId, action, payload = {}) => {
-          const target = challenges.find((c) => c.id === chId);
+          const target = challengesRef.current.find((c) => c.id === chId);
           if (!target) return;
           const resolutionNote = String(payload?.adminNote || '').trim();
 
           if (action === 'CANCEL' || action === 'DISMISS') {
-            await handleUpdateChallenge(chId, {
-              status: 'DECLINED',
-              adminResolutionNote:
-                resolutionNote || 'Marcador desestimado y encuentro anulado por el Comité.',
-            });
+            await handleUpdateChallenge(
+              chId,
+              {
+                status: 'DECLINED',
+                adminResolutionNote:
+                  resolutionNote || 'Marcador desestimado y encuentro anulado por el Comité.',
+              },
+              { forceAdmin: true }
+            );
             sendPushNotification({
               targetPlayerIds: resolvePushRecipients(
                 [target.playerAId, target.playerBId],
@@ -4371,26 +4393,40 @@ export default function App() {
           }
 
           if (action === 'REOPEN') {
-            await handleUpdateChallenge(chId, {
-              status: 'SCHEDULED',
-              disputeNote: '',
-              disputeInfo: null,
-              proposedBy: '',
-              scoreSummary: '',
-              winnerId: null,
-              liveScore: Engine.createEmptyLiveScore(),
-              adminResolutionNote: resolutionNote || 'Reabierto como Programado por el Comité.',
-            });
+            const nowIso = new Date().toISOString();
+            const { dateText, timeText } = formatDynamicDateAndTime(nowIso);
+            await handleUpdateChallenge(
+              chId,
+              {
+                status: 'SCHEDULED',
+                scheduledIso: nowIso,
+                dateLabel: dateText,
+                timeLabel: timeText,
+                disputeNote: '',
+                disputeInfo: null,
+                proposedBy: '',
+                scoreSummary: '',
+                winnerId: null,
+                liveScore: {
+                  ...Engine.createEmptyLiveScore(),
+                  _meta: {
+                    reopenedByAdminAt: nowIso,
+                  },
+                },
+                adminResolutionNote: resolutionNote || 'Reabierto como Programado por el Comité.',
+              },
+              { forceAdmin: true }
+            );
             sendPushNotification({
               targetPlayerIds: resolvePushRecipients(
                 [target.playerAId, target.playerBId],
                 playersRef.current
               ),
               title: 'Partido reabierto por el Comité',
-              message: `El partido en ${target.clubName} volvió a estado PROGRAMADO para cargar el resultado acordado.`,
+              message: `El partido en ${target.clubName} volvió a estado PROGRAMADO con ventana nueva de 6 h para cargar el resultado acordado.`,
               path: '/',
             });
-            showToast('Partido reabierto en estado Programado.', 'success');
+            showToast('Partido reabierto en estado Programado (ventana nueva de 6 h).', 'success');
             return;
           }
 
