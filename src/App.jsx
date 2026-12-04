@@ -1536,6 +1536,10 @@ export default function App() {
         patch.liveScore &&
           !patch.judgeId &&
           !patch.pendingReschedule &&
+          !patch.clubId &&
+          !patch.scheduledIso &&
+          !patch.liveScore?._meta?.rainRequest &&
+          !patch.liveScore?._meta?.resumedFromRainAt &&
           patch.status !== 'DECLINED' &&
           patch.status !== 'SCHEDULED' &&
           patch.status !== 'FINISHED' &&
