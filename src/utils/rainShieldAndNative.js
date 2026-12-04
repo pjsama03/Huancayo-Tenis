@@ -45,8 +45,11 @@ function getPeruCurrentHourIsoKey(date = new Date()) {
     parts.forEach((p) => {
       map[p.type] = p.value;
     });
-    const hh = map.hour === '24' ? '00' : map.hour;
-    return `${map.year}-${map.month}-${map.day}T${hh}:00`;
+    const rawH = String(map.hour || '00');
+    const hh = rawH === '24' ? '00' : rawH.padStart(2, '0');
+    const mm = String(map.month || '01').padStart(2, '0');
+    const dd = String(map.day || '01').padStart(2, '0');
+    return `${map.year}-${mm}-${dd}T${hh}:00`;
   } catch {
     return date.toISOString().slice(0, 13) + ':00';
   }
@@ -288,13 +291,17 @@ export function evaluateRainShieldEligibility({ challenge, clubs = [], radarData
   const clubReportRecent =
     !updatedMs || Number.isNaN(updatedMs) || Date.now() - updatedMs <= 4 * 3600 * 1000;
 
-  const clubReportsRain = (condKey === 'lluvia' || condKey === 'llovizna') && clubReportRecent;
-  const radarReportsRain = Boolean(radarData?.isVerifiedRainByRadar);
+  const schedRaw = challenge?.scheduledIso || challenge?.scheduledAt;
+  const schedMs = schedRaw ? new Date(schedRaw).getTime() : 0;
+  const hoursUntilMatch =
+    schedMs && !Number.isNaN(schedMs) ? (schedMs - Date.now()) / (3600 * 1000) : 0;
+  const isNearOrLive = hoursUntilMatch <= 4;
 
-  const matchSlot = getMatchHourForecast(
-    radarData,
-    challenge?.scheduledIso || challenge?.scheduledAt
-  );
+  const clubReportsRain =
+    isNearOrLive && (condKey === 'lluvia' || condKey === 'llovizna') && clubReportRecent;
+  const radarReportsRain = isNearOrLive && Boolean(radarData?.isVerifiedRainByRadar);
+
+  const matchSlot = getMatchHourForecast(radarData, schedRaw);
   const matchHourRain = Boolean(matchSlot?.isRainRisk);
 
   if (clubReportsRain) {
@@ -309,7 +316,7 @@ export function evaluateRainShieldEligibility({ challenge, clubs = [], radarData
       isVerifiedRain: true,
       source: 'RADAR',
       sourceLabel:
-        radarData?.past3hRainMm >= 2.0
+        isNearOrLive && radarData?.past3hRainMm >= 2.0
           ? `Radar Open-Meteo: ${radarData.past3hRainMm} mm recientes (arcilla húmeda)`
           : `Radar Open-Meteo: ${matchSlot?.prob || radarData?.next3hMaxProb || 70}% prob. lluvia`,
     };
