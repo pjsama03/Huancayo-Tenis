@@ -1096,6 +1096,7 @@ export default function SedesView({
   const [quickRainOpen, setQuickRainOpen] = useState(false);
   const [radarDetailsOpen, setRadarDetailsOpen] = useState(false);
   const [quickRainClubId, setQuickRainClubId] = useState('');
+  const [reportingWeather, setReportingWeather] = useState(false);
 
   // Filtros interactivos de Coaches (1 toque: Nivel, Edad, Libre hoy, Grupales)
   const [coachSearch, setCoachSearch] = useState('');
@@ -1273,6 +1274,7 @@ export default function SedesView({
   };
 
   const handleWeatherTap = async (club, condKey) => {
+    if (reportingWeather) return;
     if (!currentUser) {
       triggerHaptic('light');
       if (onNotify) {
@@ -1282,31 +1284,38 @@ export default function SedesView({
       return;
     }
 
-    // Validación GPS suave (no bloquea si el usuario niega GPS, pero avisa si está muy lejos)
-    let coords = userCoords;
-    if (!coords) {
-      coords = await requestSoftUserLocation(3200);
-      if (coords) setUserCoords(coords);
-    }
-    if (coords) {
-      const distKm = getDistanceToClubKm(coords, club.id);
-      if (distKm !== null && distKm > 12) {
-        triggerHaptic('warning');
-        if (onNotify) {
-          onNotify(
-            `Tu GPS indica que estás a ${distKm} km de ${club.shortName}. Reporta solo si estás en o cerca de la sede.`,
-            'warning'
-          );
+    setReportingWeather(true);
+    try {
+      // Validación GPS suave (Admin exento para poder gestionar o probar desde cualquier ciudad)
+      if (!currentUser?.isAdmin) {
+        let coords = userCoords;
+        if (!coords) {
+          coords = await requestSoftUserLocation(3200);
+          if (coords) setUserCoords(coords);
         }
-        return;
+        if (coords) {
+          const distKm = getDistanceToClubKm(coords, club.id);
+          if (distKm !== null && distKm > 12) {
+            triggerHaptic('warning');
+            if (onNotify) {
+              onNotify(
+                `Tu GPS indica que estás a ${distKm} km de ${club.shortName}. Reporta solo si estás en o cerca de la sede.`,
+                'warning'
+              );
+            }
+            return;
+          }
+        }
       }
-    }
 
-    triggerHaptic('success');
-    if (onReportClubWeather) {
-      onReportClubWeather({ clubId: club.id, conditionKey: condKey });
+      triggerHaptic('success');
+      if (onReportClubWeather) {
+        onReportClubWeather({ clubId: club.id, conditionKey: condKey });
+      }
+      setQuickRainOpen(false);
+    } finally {
+      setReportingWeather(false);
     }
-    setQuickRainOpen(false);
   };
 
   const handlePlayCoachVideo = (video) => {
@@ -1468,10 +1477,9 @@ export default function SedesView({
               onClick={() => {
                 triggerHaptic('medium');
                 setRadarDetailsOpen(false);
+                const userHasListedClub = enrichedClubs.some((c) => c.id === currentUser?.clubId);
                 setQuickRainClubId(
-                  currentUser?.clubId && currentUser.clubId !== 'independiente'
-                    ? currentUser.clubId
-                    : enrichedClubs[0]?.id || ''
+                  userHasListedClub ? currentUser.clubId : enrichedClubs[0]?.id || ''
                 );
                 setQuickRainOpen((v) => !v);
               }}
