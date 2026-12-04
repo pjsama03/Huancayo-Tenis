@@ -428,7 +428,9 @@ export default function RetosView({
     for (const ch of candidates) {
       const clubObj = (clubs || []).find((cl) => cl.id === ch.clubId || cl.name === ch.clubName);
       const clubCond = String(clubObj?.climaBase?.conditionKey || '').toLowerCase();
-      if (clubCond === 'lluvia' || clubCond === 'llovizna') {
+      const chDateIso = getChallengePeruDateIso(ch);
+      const isMatchToday = !chDateIso || chDateIso === todayPeruIso;
+      if (isMatchToday && (clubCond === 'lluvia' || clubCond === 'llovizna')) {
         return {
           challenge: ch,
           level: 'HIGH',
@@ -1563,12 +1565,15 @@ export default function RetosView({
                   type="button"
                   className="tt-btn tt-btn-primary tt-btn-sm"
                   style={{ flex: 1 }}
-                  onClick={() => {
+                  onClick={async () => {
                     triggerHaptic('medium');
                     if (onRainShieldAction) {
-                      onRainShieldAction(ch, { action: 'RESUME_RAIN_PAUSE', resetScore: false });
+                      await onRainShieldAction(ch, { action: 'RESUME_RAIN_PAUSE', resetScore: false });
                     }
-                    openScoreModal(ch, 'direct');
+                    openScoreModal(
+                      { ...ch, scheduledIso: new Date().toISOString(), status: 'IN_PLAY' },
+                      'direct'
+                    );
                   }}
                 >
                   ▶ Retomar ({scoreTxt})
