@@ -3282,6 +3282,7 @@ export default function TorneosView({
                     </div>
 
                     {(!activeBracket.isDrawn || activeBracket.playedMatchesCount === 0) && (
+                      <>
                       <div className="tt-draw-controls-row">
                         <select
                           className="tt-pay-select tt-draw-method-sel"
@@ -3396,6 +3397,7 @@ export default function TorneosView({
                           </button>
                         </div>
                       )}
+                      </>
                     )}
                   </div>
                 )}
