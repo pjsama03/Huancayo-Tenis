@@ -24,16 +24,23 @@ import { buildWhatsappLink, uploadCompressedMedia } from '../utils/cloudService'
 import { EventAnnouncementEditorModal } from '../components/EventAnnouncementModal';
 import {
   AdminPublishTournamentModal,
+  CALIBRATION_MIN_MATCHES,
   CreatePrivateRoomModal,
   MATCH_FORMATS,
   PanoramicBracketTree,
   RequestOfficialTournamentModal,
   TournamentMatchDetailModal,
   buildProCategoryBracket,
+  clearDownstreamMatchesForEdit,
   computeDaysLeftInfo,
+  evaluateCategoryEligibility,
   formatTournamentLiveScore,
+  generateOfficialCategoryDraw,
+  getPlayerCalibrationCount,
   getTournamentEnrollmentSummary,
   getTournamentProConfig,
+  isPlayerCalibrating,
+  isPlayerOverqualifiedForCategory,
   isPrivateRoomExpired,
   isPrivateTournament,
   isTournamentDirector,
@@ -226,6 +233,12 @@ function FlipUnit({ value, label }) {
 }
 
 function SeasonFlipCountdown({ seasonNumber = 4, year = 2026, customEndDate = null }) {
+  const isCustomExpired = useMemo(() => {
+    if (!customEndDate) return false;
+    const clean = String(customEndDate).slice(0, 10);
+    const parsed = new Date(`${clean}T23:59:59-05:00`).getTime();
+    return !Number.isNaN(parsed) && parsed <= Date.now();
+  }, [customEndDate]);
   const targetMs = useMemo(
     () => getRealSeasonTargetMs(seasonNumber, year, customEndDate),
     [seasonNumber, year, customEndDate]
@@ -238,6 +251,13 @@ function SeasonFlipCountdown({ seasonNumber = 4, year = 2026, customEndDate = nu
     return () => window.clearInterval(timer);
   }, [targetMs]);
 
+  if (isCustomExpired) {
+    return (
+      <div className="tt-season-closed-pill">
+        Temporada {seasonNumber} cerrada · Esperando publicación oficial
+      </div>
+    );
+  }
   return (
     <div className="tt-flip-strip" aria-label={`Tiempo restante de la Temporada ${seasonNumber}`}>
       <div className="tt-flip-meta">
@@ -418,11 +438,10 @@ function BracketMatchCard({
         className={`tt-bm-slot ${isWinner ? 'is-winner' : ''} ${isLoser ? 'is-loser' : ''} ${
           isBye ? 'is-bye-slot' : ''
         }`}
-        onClick={(e) => {
-          if (realPlayer && onOpenPlayerProfile) {
-            e.stopPropagation();
+        onClick={() => {
+          if (onOpenMatchDetail && match.status !== 'BYE') {
             triggerHaptic('light');
-            onOpenPlayerProfile(realPlayer);
+            onOpenMatchDetail(match);
           }
         }}
       >
@@ -564,16 +583,22 @@ export default function TorneosView({
   initialSubTab = 'gira',
   theme = 'dark',
   eventAnnouncement = null,
+  sponsorsConfig = null,
   deepLinkTournamentId = null,
+  deepLinkCategoryId = null,
   deepLinkPrivateCode = '',
   onConsumeTournamentDeepLink,
   onRequestTournamentInscription,
+  onCancelTournamentInscription,
   onAdminApproveInscription,
+  onAdminRejectInscription,
   onAdminUpdateBracketResult,
+  onTournamentMatchOfficialResult,
   onSaveTournament,
   onDeleteTournament,
   onSaveEventAnnouncement,
   onPreviewEventAnnouncement,
+  onSaveMasterRewards,
   onOpenPlayerProfile,
   onOpenHeadToHead,
   onOpenStoriesWithMatch,
@@ -593,22 +618,39 @@ export default function TorneosView({
   const [modalSection, setModalSection] = useState('cuadro');
   const [selectedRound, setSelectedRound] = useState('R16');
   const [activeMatchDetail, setActiveMatchDetail] = useState(null);
+  const [drawMethodMode, setDrawMethodMode] = useState('SEEDED_RANDOM');
+  const [drawStageMode, setDrawStageMode] = useState('KNOCKOUT');
+  const [drawPreview, setDrawPreview] = useState(null);
+  const [playerSearchQuery, setPlayerSearchQuery] = useState('');
+  const [manualEnrollPlayerId, setManualEnrollPlayerId] = useState('');
+  const [altReplaceTargetId, setAltReplaceTargetId] = useState(null);
+  const [altReplaceNewId, setAltReplaceNewId] = useState('');
+  const [confirmDeleteTourneyId, setConfirmDeleteTourneyId] = useState(null);
 
   const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [showAllPrivateAdmin, setShowAllPrivateAdmin] = useState(false);
   const [createPrivateOpen, setCreatePrivateOpen] = useState(false);
   const [publishOfficialOpen, setPublishOfficialOpen] = useState(false);
+  const [editingTournamentObj, setEditingTournamentObj] = useState(null);
+  const [duplicateTournamentObj, setDuplicateTournamentObj] = useState(null);
   const [requestOfficialOpen, setRequestOfficialOpen] = useState(false);
   const [eventEditorOpen, setEventEditorOpen] = useState(false);
   const [uploadingGalleryPhoto, setUploadingGalleryPhoto] = useState(false);
   const galleryFileRef = useRef(null);
 
-  const [paymentTournament, setPaymentTournament] = useState(null);
+  const [paymentTournamentId, setPaymentTournamentId] = useState(null);
   const [chosenCategory, setChosenCategory] = useState('');
   const [chosenCategoriesMulti, setChosenCategoriesMulti] = useState([]);
+  const [lastWhatsappUrl, setLastWhatsappUrl] = useState('');
   const [localPendingMap, setLocalPendingMap] = useState({});
   const [localBracketOverrides, setLocalBracketOverrides] = useState({});
 
   const [masterSubTab, setMasterSubTab] = useState('clasificados');
+  const [masterDivFilter, setMasterDivFilter] = useState('ALL');
+  const [editingMasterRewards, setEditingMasterRewards] = useState(false);
+  const [masterRewardDraft1, setMasterRewardDraft1] = useState('');
+  const [masterRewardDraft2, setMasterRewardDraft2] = useState('');
+  const [masterRewardDraft3, setMasterRewardDraft3] = useState('');
   const [hofCategoryFilter, setHofCategoryFilter] = useState('ALL');
 
   const playersMap = useMemo(() => {
@@ -619,8 +661,9 @@ export default function TorneosView({
     return map;
   }, [players]);
 
+  // Cero resurrección de torneos demo cuando Supabase tiene 0 torneos reales (#40)
   const effectiveTournaments = useMemo(() => {
-    const source = Array.isArray(tournaments) && tournaments.length > 0 ? tournaments : FALLBACK_TOURNAMENTS;
+    const source = Array.isArray(tournaments) ? tournaments : [];
     return source.map((t) => ({
       ...t,
       bracketResults: { ...(t.bracketResults || {}), ...(localBracketOverrides[t.id] || {}) },
@@ -630,32 +673,55 @@ export default function TorneosView({
     }));
   }, [tournaments, localBracketOverrides, localPendingMap]);
 
-  const officialTournaments = useMemo(
-    () => effectiveTournaments.filter((t) => !isPrivateTournament(t)),
-    [effectiveTournaments]
-  );
+  // Orden inteligente de torneos oficiales: 1º EN CURSO, 2º ABIERTOS (fecha más próxima), 3º PRÓXIMOS, 4º FINALIZADOS (#53)
+  const officialTournaments = useMemo(() => {
+    const priority = { IN_PLAY: 0, OPEN: 1, UPCOMING: 2, FINISHED: 3 };
+    return effectiveTournaments
+      .filter((t) => !isPrivateTournament(t))
+      .sort((a, b) => {
+        const pa = priority[a.status] ?? 2;
+        const pb = priority[b.status] ?? 2;
+        if (pa !== pb) return pa - pb;
+        const proA = getTournamentProConfig(a);
+        const proB = getTournamentProConfig(b);
+        const dA = proA.startDate || proA.inscriptionDeadline || '9999-12-31';
+        const dB = proB.startDate || proB.inscriptionDeadline || '9999-12-31';
+        return a.status === 'FINISHED' ? dB.localeCompare(dA) : dA.localeCompare(dB);
+      });
+  }, [effectiveTournaments]);
+
+  // Filtro "Inscripciones" incluye torneos que AÚN tienen categorías abiertas aunque otra ya sorteó (#86)
+  const isTournamentAcceptingInscriptions = (t) => {
+    if (t.status === 'FINISHED') return false;
+    const pro = getTournamentProConfig(t, playersMap);
+    if (pro.inscriptionDeadline && computeDaysLeftInfo(pro.inscriptionDeadline)?.expired) return false;
+    const summary = getTournamentEnrollmentSummary(t, playersMap);
+    return summary.openCategoriesCount > 0 || t.status === 'OPEN' || t.status === 'UPCOMING';
+  };
 
   const filteredOfficialTournaments = useMemo(() => {
     if (officialFilter === 'ALL') return officialTournaments;
     if (officialFilter === 'OPEN') {
-      return officialTournaments.filter((t) => t.status === 'OPEN' || t.status === 'UPCOMING');
+      return officialTournaments.filter((t) => isTournamentAcceptingInscriptions(t));
     }
     return officialTournaments.filter((t) => t.status === officialFilter);
-  }, [officialTournaments, officialFilter]);
+  }, [officialTournaments, officialFilter, playersMap]);
 
   const privateTournaments = useMemo(
     () => effectiveTournaments.filter((t) => isPrivateTournament(t) && !isPrivateRoomExpired(t)),
     [effectiveTournaments]
   );
 
+  // Admin solo ve sus propias salas por defecto; interruptor opcional para moderar todas (#71)
   const myPrivateTournaments = useMemo(() => {
     if (!currentUser?.id) return [];
     return privateTournaments.filter((t) => {
+      if (isAdmin && showAllPrivateAdmin) return true;
       const pro = getTournamentProConfig(t, playersMap);
       const enrolled = pro.categories.some((c) => (c.participantsIds || []).includes(currentUser.id));
-      return pro.creatorId === currentUser.id || enrolled || isAdmin;
+      return pro.creatorId === currentUser.id || enrolled;
     });
-  }, [privateTournaments, currentUser?.id, isAdmin, playersMap]);
+  }, [privateTournaments, currentUser?.id, isAdmin, showAllPrivateAdmin, playersMap]);
 
   const myCreatedActivePrivateCount = useMemo(() => {
     if (!currentUser?.id) return 0;
@@ -668,6 +734,12 @@ export default function TorneosView({
   const selectedTournament = useMemo(
     () => effectiveTournaments.find((t) => t.id === selectedTournamentId) || null,
     [effectiveTournaments, selectedTournamentId]
+  );
+
+  // Modal de Pago sincronizado en tiempo real por ID (#103)
+  const paymentTournament = useMemo(
+    () => effectiveTournaments.find((t) => t.id === paymentTournamentId) || null,
+    [effectiveTournaments, paymentTournamentId]
   );
 
   const activePro = useMemo(
@@ -693,8 +765,10 @@ export default function TorneosView({
     [selectedTournament, currentUser, isAdmin]
   );
 
-  const myNextMatchInTournament = useMemo(() => {
-    if (!currentUser?.id || !selectedTournament || !activePro) return null;
+  // Todos mis próximos cruces (soporta jugar en 2 categorías a la vez #35)
+  const myNextMatchesInTournament = useMemo(() => {
+    if (!currentUser?.id || !selectedTournament || !activePro) return [];
+    const list = [];
     for (const cat of activePro.categories) {
       const br = buildProCategoryBracket(selectedTournament, cat, playersMap, players);
       const found = br.allMatches.find(
@@ -703,31 +777,55 @@ export default function TorneosView({
           ((m.playerA && !m.playerA.isBye && m.playerA.id === currentUser.id) ||
             (m.playerB && !m.playerB.isBye && m.playerB.id === currentUser.id))
       );
-      if (found) return { match: found, catLabel: cat.label, catId: cat.id };
+      if (found) list.push({ match: found, catLabel: cat.label, catId: cat.id });
     }
-    return null;
+    return list;
   }, [currentUser?.id, selectedTournament, activePro, playersMap, players]);
 
-  // Mantener sincronizado activeMatchDetail en tiempo real cuando cambia Supabase
+  // Todos los partidos EN VIVO AHORA y Orden de Juego del torneo (#28, #60)
+  const tournamentLiveAndScheduled = useMemo(() => {
+    if (!selectedTournament || !activePro) return { live: [], scheduled: [] };
+    const live = [];
+    const scheduled = [];
+    activePro.categories.forEach((cat) => {
+      const br = buildProCategoryBracket(selectedTournament, cat, playersMap, players);
+      br.allMatches.forEach((m) => {
+        if (m.status === 'IN_PLAY') live.push({ match: m, catLabel: cat.label, catId: cat.id });
+        if (m.scheduledDate || m.scheduledTime) {
+          scheduled.push({ match: m, catLabel: cat.label, catId: cat.id });
+        }
+      });
+    });
+    scheduled.sort((a, b) =>
+      `${a.match.scheduledDate || '9999'} ${a.match.scheduledTime || '99:99'}`.localeCompare(
+        `${b.match.scheduledDate || '9999'} ${b.match.scheduledTime || '99:99'}`
+      )
+    );
+    return { live, scheduled };
+  }, [selectedTournament, activePro, playersMap, players]);
+
   const liveActiveMatchDetail = useMemo(() => {
     if (!activeMatchDetail || !activeBracket) return null;
     const all = [...activeBracket.allMatches, ...(activeBracket.consolationMatches || [])];
     return all.find((m) => m.compositeKey === activeMatchDetail.compositeKey) || activeMatchDetail;
   }, [activeMatchDetail, activeBracket]);
 
-  // Teletransporte directo desde el Pop-up Gigante de Evento
+  // Teletransporte directo desde Pop-up Gigante o enlace ?torneo=ID&cat=CAT_ID (#112)
   useEffect(() => {
     if (!deepLinkTournamentId) return;
     const found = effectiveTournaments.find((t) => t.id === deepLinkTournamentId);
     if (found) {
       const pro = getTournamentProConfig(found, playersMap);
+      const targetCat =
+        (deepLinkCategoryId && pro.categories.find((c) => c.id === deepLinkCategoryId)) ||
+        pro.categories[0];
       setActiveTab(pro.visibility === 'PRIVATE' ? 'privadas' : 'torneos');
       setSelectedTournamentId(found.id);
-      setSelectedCategoryId(pro.categories[0]?.id || 'cat-main');
-      setModalSection('cuadro');
+      setSelectedCategoryId(targetCat?.id || 'cat-main');
+      setModalSection(targetCat?.drawLocked ? 'cuadro' : 'participantes');
       if (onConsumeTournamentDeepLink) onConsumeTournamentDeepLink();
     }
-  }, [deepLinkTournamentId, effectiveTournaments, playersMap, onConsumeTournamentDeepLink]);
+  }, [deepLinkTournamentId, deepLinkCategoryId, effectiveTournaments, playersMap, onConsumeTournamentDeepLink]);
 
   const safeSnapshots = useMemo(() => {
     if (seasonSnapshots?.seasons?.length) return seasonSnapshots;
@@ -750,10 +848,18 @@ export default function TorneosView({
     [safeSnapshots]
   );
 
-  const masterRaceAll = useMemo(
-    () => computeMasterTop8Race(safeSnapshots, players, 'ALL', 'ALL'),
-    [safeSnapshots, players]
-  );
+  // Master Top 8 con filtro por División (General | Varones | Damas | +40 Senior #55)
+  const masterRaceAll = useMemo(() => {
+    const engDiv =
+      masterDivFilter === 'Varones' || masterDivFilter === 'Damas' ? masterDivFilter : 'ALL';
+    let rows = computeMasterTop8Race(safeSnapshots, players, engDiv, 'ALL');
+    if (masterDivFilter === 'SENIOR_40') {
+      rows = rows
+        .filter((r) => (Number(r.player?.age) || 0) >= 40)
+        .map((r, idx) => ({ ...r, raceRank: idx + 1, qualifiesMasterTop8: idx < 8 }));
+    }
+    return rows;
+  }, [safeSnapshots, players, masterDivFilter]);
 
   const masterTop8Qualifiers = useMemo(() => masterRaceAll.slice(0, 8), [masterRaceAll]);
 
@@ -765,19 +871,66 @@ export default function TorneosView({
     };
   }, [masterTop8Qualifiers]);
 
+  const effectiveMasterRewards = useMemo(() => {
+    const custom = sponsorsConfig?.masterRewardsConfig;
+    if (!custom || !Array.isArray(custom.podium) || custom.podium.length === 0) {
+      return ANNUAL_MASTER_TOP8_REWARDS;
+    }
+    return {
+      ...ANNUAL_MASTER_TOP8_REWARDS,
+      podium: ANNUAL_MASTER_TOP8_REWARDS.podium.map((base, idx) => ({
+        ...base,
+        rewards: custom.podium[idx]?.rewards?.length ? custom.podium[idx].rewards : base.rewards,
+      })),
+    };
+  }, [sponsorsConfig]);
+
+  // Salón de la Fama 100 % REAL (lee campeones coronados en torneos oficiales + hallOfFame real · CERO títulos inventados #7)
   const effectiveHallOfFame = useMemo(() => {
-    if (Array.isArray(hallOfFame) && hallOfFame.length > 0) return hallOfFame;
-    const sorted = [...players].sort((a, b) => (Number(b.points) || 0) - (Number(a.points) || 0));
-    return [
-      { id: 'hof-1', dateBadge: 'SEP 2026', tournamentName: 'Abierto de Primavera · Country Club', surface: 'Arcilla', category: '3ª Cat.', wins: 11, losses: 1, champion: sorted[0] || null },
-      { id: 'hof-2', dateBadge: 'JUN 2026', tournamentName: 'Copa El Tambo · Academia Cutipa', surface: 'Arcilla', category: '4ª Cat.', wins: 9, losses: 1, champion: sorted[1] || sorted[0] || null },
-      { id: 'hof-3', dateBadge: 'MAR 2026', tournamentName: 'Master Apertura · Club Tauro', surface: 'Arcilla', category: '5ª A', wins: 8, losses: 2, champion: sorted[2] || sorted[0] || null },
-      { id: 'hof-4', dateBadge: 'FEB 2026', tournamentName: 'Abierto Damas · Los Inkas', surface: 'Arcilla', category: 'Damas', wins: 7, losses: 0, champion: sorted.find((p) => p.division === 'Damas') || sorted[3] || sorted[0] || null },
-    ].filter((item) => Boolean(item.champion));
-  }, [hallOfFame, players]);
+    const realFromTournaments = [];
+    officialTournaments.forEach((t) => {
+      const pro = getTournamentProConfig(t, playersMap);
+      pro.categories.forEach((cat) => {
+        const br = buildProCategoryBracket(t, cat, playersMap, players);
+        if (br.champion && !br.champion.isBye) {
+          realFromTournaments.push({
+            id: `hof-real-${t.id}-${cat.id}`,
+            dateBadge: t.dateLabel || String(pro.startDate || '').slice(0, 7) || 'OFICIAL',
+            tournamentName: `${t.name} · ${t.clubName}`,
+            surface: t.surface || 'Arcilla',
+            category: cat.label,
+            wins: br.champion.wins || 0,
+            losses: br.champion.losses || 0,
+            champion: br.champion,
+          });
+        }
+      });
+    });
+
+    const externalHof = Array.isArray(hallOfFame) ? hallOfFame.filter((item) => Boolean(item?.champion)) : [];
+    const seen = new Set();
+    return [...realFromTournaments, ...externalHof].filter((item) => {
+      if (seen.has(item.id)) return false;
+      seen.add(item.id);
+      return true;
+    });
+  }, [officialTournaments, hallOfFame, playersMap, players]);
+
+  const hofCategoryOptions = useMemo(() => {
+    const base = ['ALL', '2ª Libre', '3ª', '4ª', '5ª A', '5ª B', 'Noveles', 'Damas', '+40 Senior'];
+    effectiveHallOfFame.forEach((item) => {
+      if (item.category && !base.includes(item.category)) base.push(item.category);
+    });
+    return base;
+  }, [effectiveHallOfFame]);
 
   const filteredHallOfFame = useMemo(
-    () => (hofCategoryFilter === 'ALL' ? effectiveHallOfFame : effectiveHallOfFame.filter((item) => item.category === hofCategoryFilter)),
+    () =>
+      hofCategoryFilter === 'ALL'
+        ? effectiveHallOfFame
+        : effectiveHallOfFame.filter((item) =>
+            String(item.category || '').toLowerCase().includes(hofCategoryFilter.toLowerCase())
+          ),
     [effectiveHallOfFame, hofCategoryFilter]
   );
 
@@ -793,19 +946,32 @@ export default function TorneosView({
     }
   };
 
-  const handleOpenTournamentModal = (tournament, defaultSection = 'cuadro') => {
+  const resolveInitialRoundKeyForCat = (tournament, catObj) => {
+    if (!tournament || !catObj) return 'R16';
+    const br = buildProCategoryBracket(tournament, catObj, playersMap, players);
+    return br.roundsOrder[0]?.key || 'R16';
+  };
+
+  const handleOpenTournamentModal = (tournament, defaultSection = null, targetCatId = null) => {
     triggerHaptic('light');
     const pro = getTournamentProConfig(tournament, playersMap);
+    const explicitCat = targetCatId ? pro.categories.find((c) => c.id === targetCatId) : null;
     const myEnrolledCat = currentUser?.id
       ? pro.categories.find((c) => (c.participantsIds || []).includes(currentUser.id))
       : null;
+    const myPrimaryCat = currentUser
+      ? pro.categories.find((c) => evaluateCategoryEligibility(c, currentUser, tournament, playersMap).isPrimary)
+      : null;
     const firstWithPlayers = pro.categories.find((c) => (c.participantsIds || []).length > 0);
-    const firstCat = myEnrolledCat || firstWithPlayers || pro.categories[0];
+    const firstCat = explicitCat || myEnrolledCat || myPrimaryCat || firstWithPlayers || pro.categories[0];
     setSelectedTournamentId(tournament.id);
     setSelectedCategoryId(firstCat?.id || 'cat-main');
-    setModalSection(defaultSection);
-    const dSize = Number(firstCat?.drawSize || tournament.drawSize || 16);
-    setSelectedRound(dSize === 4 ? 'SF' : dSize === 8 ? 'QF' : 'R16');
+    setDrawPreview(null);
+    setPlayerSearchQuery('');
+    setConfirmDeleteTourneyId(null);
+    const smartSection = defaultSection || (firstCat?.drawLocked ? 'cuadro' : 'participantes');
+    setModalSection(smartSection);
+    setSelectedRound(resolveInitialRoundKeyForCat(tournament, firstCat));
   };
 
   const handleOpenPaymentModal = (tournament) => {
@@ -826,11 +992,31 @@ export default function TorneosView({
     triggerHaptic('medium');
     const myCatName = getCategoryByPoints(currentUser.points).name;
     setChosenCategory(myCatName);
-    const matchedCat =
-      pro.categories.find((c) => myCatName.toLowerCase().includes(c.label.toLowerCase())) ||
-      pro.categories[0];
-    setChosenCategoriesMulti(matchedCat ? [matchedCat.id] : []);
-    setPaymentTournament(tournament);
+    if (currentUser.isTutorOnly) {
+      triggerHaptic('warning');
+      if (onNotify) onNotify('Cambia al perfil juvenil de tu hijo en Perfil para inscribirlo.', 'warning');
+      return;
+    }
+    const eligibleCats = pro.categories.filter(
+      (c) => evaluateCategoryEligibility(c, currentUser, tournament, playersMap).allowed
+    );
+    if (!isPlayerCalibrating(currentUser) && eligibleCats.length === 0) {
+      triggerHaptic('warning');
+      if (onNotify) {
+        onNotify(
+          `No hay categorías abiertas disponibles para tu nivel (${myCatName}) en este torneo.`,
+          'warning'
+        );
+      }
+      return;
+    }
+    const primaryEligible =
+      eligibleCats.find(
+        (c) => evaluateCategoryEligibility(c, currentUser, tournament, playersMap).isPrimary
+      ) || eligibleCats[0];
+    setChosenCategoriesMulti(primaryEligible ? [primaryEligible.id] : []);
+    setLastWhatsappUrl('');
+    setPaymentTournamentId(tournament.id);
   };
 
   const handleCopyText = async (text, label) => {
@@ -846,10 +1032,21 @@ export default function TorneosView({
   const handleSendPaymentVoucher = () => {
     if (!paymentTournament || !currentUser) return;
     const pro = getTournamentProConfig(paymentTournament, playersMap);
-    const pickedIds =
+    const rawPicked =
       chosenCategoriesMulti.length > 0
         ? chosenCategoriesMulti
         : [pro.categories[0]?.id || 'cat-main'];
+    const pickedIds = rawPicked.filter((cid) => {
+      const cObj = pro.categories.find((c) => c.id === cid);
+      return cObj ? evaluateCategoryEligibility(cObj, currentUser, paymentTournament, playersMap).allowed : false;
+    });
+    if (pickedIds.length === 0) {
+      triggerHaptic('warning');
+      if (onNotify) {
+        onNotify('Selecciona al menos una categoría habilitada para tu ranking y división.', 'warning');
+      }
+      return;
+    }
     const pickedLabels = pro.categories
       .filter((c) => pickedIds.includes(c.id))
       .map((c) => c.label);
@@ -911,12 +1108,359 @@ export default function TorneosView({
       'Adjunto la constancia de mi Yape / Plin / Depósito.',
     ].join('\n');
 
-    window.open(buildWhatsappLink(payDest, waMsg), '_blank', 'noopener,noreferrer');
+    if (totalFee === 0) {
+      triggerHaptic('success');
+      if (onNotify) {
+        onNotify('¡Solicitud gratuita registrada! El Director confirmará tu cupo en el cuadro.', 'success');
+      }
+      setPaymentTournamentId(null);
+      return;
+    }
+
+    const waUrl = buildWhatsappLink(payDest, waMsg);
+    setLastWhatsappUrl(waUrl);
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
     triggerHaptic('success');
     if (onNotify) {
       onNotify('Solicitud en "Pago en Verificación". Te confirmaremos al validar.', 'success');
     }
-    setPaymentTournament(null);
+    setPaymentTournamentId(null);
+  };
+
+  const handleCancelMyPendingRequest = (tournament) => {
+    if (!tournament || !currentUser?.id) return;
+    if (onCancelTournamentInscription) {
+      onCancelTournamentInscription(tournament.id, currentUser.id);
+      return;
+    }
+    const pro = getTournamentProConfig(tournament, playersMap);
+    const nextCats = pro.categories.map((c) => ({
+      ...c,
+      pendingPaymentIds: (c.pendingPaymentIds || []).filter((id) => id !== currentUser.id),
+    }));
+    const allPending = Array.from(new Set(nextCats.flatMap((c) => c.pendingPaymentIds || [])));
+    persistTournamentUpdate({
+      ...tournament,
+      pendingPaymentIds: allPending,
+      bracketResults: {
+        ...(tournament.bracketResults || {}),
+        _pro: { ...pro, categories: nextCats },
+      },
+    });
+    triggerHaptic('info');
+    if (onNotify) onNotify('Tu solicitud pendiente fue cancelada. Ya puedes elegir otra categoría.', 'info');
+  };
+
+  const handleJoinCategoryWaitlist = (catId) => {
+    if (!selectedTournament || !activePro || !currentUser?.id) return;
+    const nextCats = activePro.categories.map((c) =>
+      c.id === catId
+        ? { ...c, waitlistIds: Array.from(new Set([...(c.waitlistIds || []), currentUser.id])) }
+        : c
+    );
+    persistTournamentUpdate({
+      ...selectedTournament,
+      bracketResults: {
+        ...(selectedTournament.bracketResults || {}),
+        _pro: { ...activePro, categories: nextCats },
+      },
+    });
+    triggerHaptic('success');
+    if (onNotify) onNotify('Te anotamos en la Lista de Espera de esta categoría.', 'success');
+  };
+
+  const handleDirectorManualEnroll = () => {
+    if (!selectedTournament || !activePro || !activeCategoryObj || !isSelectedDirector) return;
+    const pid = manualEnrollPlayerId;
+    if (!pid || !playersMap[pid]) return;
+    if (activeCategoryObj.drawLocked) {
+      if (onNotify) onNotify('La categoría ya fue sorteada. Usa Reemplazar Suplente si alguien se retiró.', 'warning');
+      return;
+    }
+    const pl = playersMap[pid];
+    const nextCats = activePro.categories.map((c) =>
+      c.id === activeCategoryObj.id
+        ? {
+            ...c,
+            participantsIds: Array.from(new Set([...(c.participantsIds || []), pid])),
+            pendingPaymentIds: (c.pendingPaymentIds || []).filter((id) => id !== pid),
+            waitlistIds: (c.waitlistIds || []).filter((id) => id !== pid),
+            enrolledPointsMap: { ...(c.enrolledPointsMap || {}), [pid]: Number(pl.points) || 0 },
+          }
+        : c
+    );
+    const allApproved = Array.from(new Set(nextCats.flatMap((c) => c.participantsIds || [])));
+    const allPending = Array.from(new Set(nextCats.flatMap((c) => c.pendingPaymentIds || [])));
+    const nextSnaps = {
+      ...(activePro.playerSnapshots || {}),
+      [pid]: { name: pl.name, avatar: pl.avatar || '', points: Number(pl.points) || 0 },
+    };
+    persistTournamentUpdate({
+      ...selectedTournament,
+      participantsIds: allApproved,
+      pendingPaymentIds: allPending,
+      bracketResults: {
+        ...(selectedTournament.bracketResults || {}),
+        _pro: { ...activePro, categories: nextCats, playerSnapshots: nextSnaps },
+      },
+    });
+    setManualEnrollPlayerId('');
+    triggerHaptic('success');
+    if (onNotify) onNotify(`${pl.name} inscrito manualmente en ${activeCategoryObj.label}.`, 'success');
+  };
+
+  const handleDirectorReplaceWithAlternate = (oldPlayerId, newPlayerId) => {
+    if (!selectedTournament || !activePro || !activeCategoryObj || !isSelectedDirector) return;
+    if (!oldPlayerId || !newPlayerId || !playersMap[newPlayerId]) return;
+    const newPl = playersMap[newPlayerId];
+    const nextSlots = Array.isArray(activeCategoryObj.drawSlots)
+      ? activeCategoryObj.drawSlots.map((tok) => (tok === oldPlayerId ? newPlayerId : tok))
+      : null;
+    const nextCats = activePro.categories.map((c) =>
+      c.id === activeCategoryObj.id
+        ? {
+            ...c,
+            drawSlots: nextSlots,
+            participantsIds: Array.from(
+              new Set([
+                ...(c.participantsIds || []).filter((id) => id !== oldPlayerId),
+                newPlayerId,
+              ])
+            ),
+            waitlistIds: (c.waitlistIds || []).filter((id) => id !== newPlayerId),
+            enrolledPointsMap: { ...(c.enrolledPointsMap || {}), [newPlayerId]: Number(newPl.points) || 0 },
+          }
+        : c
+    );
+    const allApproved = Array.from(new Set(nextCats.flatMap((c) => c.participantsIds || [])));
+    const nextSnaps = {
+      ...(activePro.playerSnapshots || {}),
+      [newPlayerId]: { name: newPl.name, avatar: newPl.avatar || '', points: Number(newPl.points) || 0 },
+    };
+    persistTournamentUpdate({
+      ...selectedTournament,
+      participantsIds: allApproved,
+      bracketResults: {
+        ...(selectedTournament.bracketResults || {}),
+        _pro: { ...activePro, categories: nextCats, playerSnapshots: nextSnaps },
+      },
+    });
+    setAltReplaceTargetId(null);
+    setAltReplaceNewId('');
+    triggerHaptic('success');
+    if (onNotify) onNotify(`Suplente ${newPl.name} ingresó al cuadro sin alterar los demás cruces.`, 'success');
+  };
+
+  const handleToggleCloseCategoryInscriptions = () => {
+    if (!selectedTournament || !activePro || !activeCategoryObj || !isSelectedDirector) return;
+    const nextClosed = !activeCategoryObj.inscriptionsClosed;
+    const nextCats = activePro.categories.map((c) =>
+      c.id === activeCategoryObj.id ? { ...c, inscriptionsClosed: nextClosed } : c
+    );
+    persistTournamentUpdate({
+      ...selectedTournament,
+      bracketResults: {
+        ...(selectedTournament.bracketResults || {}),
+        _pro: { ...activePro, categories: nextCats },
+      },
+    });
+    triggerHaptic('medium');
+    if (onNotify) {
+      onNotify(
+        nextClosed
+          ? `Inscripciones cerradas en ${activeCategoryObj.label}.`
+          : `Inscripciones reabiertas en ${activeCategoryObj.label}.`,
+        'info'
+      );
+    }
+  };
+
+  const handleToggleFinishTournament = () => {
+    if (!selectedTournament || !isSelectedDirector) return;
+    const nextSt = selectedTournament.status === 'FINISHED' ? 'IN_PLAY' : 'FINISHED';
+    persistTournamentUpdate({ ...selectedTournament, status: nextSt });
+    if (nextSt === 'FINISHED' && eventAnnouncement?.tournamentId === selectedTournament.id && onSaveEventAnnouncement) {
+      onSaveEventAnnouncement({ ...eventAnnouncement, active: false });
+    }
+    triggerHaptic('success');
+    if (onNotify) {
+      onNotify(
+        nextSt === 'FINISHED' ? 'Campeonato marcado como FINALIZADO.' : 'Campeonato reactivado EN CURSO.',
+        'success'
+      );
+    }
+  };
+
+  const handleDeleteCurrentTournament = () => {
+    if (!selectedTournament || !isSelectedDirector) return;
+    if (confirmDeleteTourneyId !== selectedTournament.id) {
+      triggerHaptic('warning');
+      setConfirmDeleteTourneyId(selectedTournament.id);
+      return;
+    }
+    const delId = selectedTournament.id;
+    const delName = selectedTournament.name;
+    setConfirmDeleteTourneyId(null);
+    setSelectedTournamentId(null);
+    if (eventAnnouncement?.tournamentId === delId && onSaveEventAnnouncement) {
+      onSaveEventAnnouncement({ ...eventAnnouncement, active: false });
+    }
+    if (onDeleteTournament) {
+      onDeleteTournament(delId);
+    }
+    triggerHaptic('success');
+    if (onNotify) onNotify(`"${delName}" eliminado correctamente.`, 'info');
+  };
+
+  const handleLeavePrivateRoom = () => {
+    if (!selectedTournament || !activePro || !currentUser?.id) return;
+    if (activePro.drawLocked) {
+      if (onNotify) onNotify('La sala ya fue sorteada; pide al anfitrión que te retire.', 'warning');
+      return;
+    }
+    const nextCats = activePro.categories.map((c) => ({
+      ...c,
+      participantsIds: (c.participantsIds || []).filter((id) => id !== currentUser.id),
+    }));
+    persistTournamentUpdate({
+      ...selectedTournament,
+      participantsIds: (selectedTournament.participantsIds || []).filter((id) => id !== currentUser.id),
+      bracketResults: {
+        ...(selectedTournament.bracketResults || {}),
+        _pro: { ...activePro, categories: nextCats },
+      },
+    });
+    setSelectedTournamentId(null);
+    triggerHaptic('info');
+    if (onNotify) onNotify('Saliste de la sala privada.', 'info');
+  };
+
+  const handleExportTournamentCsv = () => {
+    if (!selectedTournament || !activePro) return;
+    const rows = [['Categoria', 'Jugador', 'Nivel', 'Puntos', 'Club', 'Estado', 'Cuota_S']];
+    activePro.categories.forEach((c) => {
+      const fee = Number(c.entryFee ?? selectedTournament.entryFee) || 0;
+      (c.participantsIds || []).forEach((pid) => {
+        const pl = playersMap[pid];
+        if (!pl) return;
+        rows.push([c.label, pl.name, getCategoryByPoints(pl.points).name, pl.points || 0, pl.clubName || '', 'APROBADO', fee]);
+      });
+      (c.pendingPaymentIds || []).forEach((pid) => {
+        const pl = playersMap[pid];
+        if (!pl) return;
+        rows.push([c.label, pl.name, getCategoryByPoints(pl.points).name, pl.points || 0, pl.clubName || '', 'PENDIENTE', fee]);
+      });
+    });
+    const csv = rows.map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('
+');
+    const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${selectedTournament.shortName || 'torneo'}-inscritos.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    triggerHaptic('success');
+    if (onNotify) onNotify('Excel (.csv) de inscritos y tesorería descargado.', 'success');
+  };
+
+  const handlePrintBracketSheet = () => {
+    if (!selectedTournament || !activeCategoryObj || !activeBracket) return;
+    const htmlRows = activeBracket.roundsOrder
+      .map(
+        (rd) =>
+          `<div style="min-width:190px;margin-right:16px"><h4>${rd.label}</h4>${rd.matches
+            .map(
+              (m) =>
+                `<div style="border:1px solid #333;padding:6px;margin-bottom:8px;border-radius:6px;font-size:12px">
+                  <div style="font-size:10px;color:#555">${m.id} ${m.score ? `· <b>${m.score}</b>` : ''}</div>
+                  <div>${m.playerA?.isBye ? 'BYE' : m.playerA?.name || m.fallbackSourceA || 'Por definir'}</div>
+                  <div>${m.playerB?.isBye ? 'BYE' : m.playerB?.name || m.fallbackSourceB || 'Por definir'}</div>
+                </div>`
+            )
+            .join('')}</div>`
+      )
+      .join('');
+    const w = window.open('', '_blank', 'width=960,height=700');
+    if (!w) return;
+    w.document.write(
+      `<html><head><title>${selectedTournament.name} - ${activeCategoryObj.label}</title></head><body style="font-family:sans-serif;padding:20px"><h2>${selectedTournament.name} · ${activeCategoryObj.label}</h2><p>${selectedTournament.clubName} · ${selectedTournament.dateLabel}</p><div style="display:flex;align-items:flex-start">${htmlRows}</div><script>window.print();</script></body></html>`
+    );
+    w.document.close();
+  };
+
+  const handleLaunchMasterTop8Tournament = () => {
+    if (!isAdmin) return;
+    if (masterTop8Qualifiers.length < 4) {
+      if (onNotify) onNotify('Se necesitan al menos 4 jugadores clasificados en la carrera para lanzar el Master.', 'warning');
+      return;
+    }
+    const qIds = masterTop8Qualifiers.map((r) => r.player.id);
+    const drawRes = generateOfficialCategoryDraw(qIds, playersMap, 8, 'SEEDED_RANDOM', 'GROUP_STAGE');
+    const snaps = {};
+    masterTop8Qualifiers.forEach((r) => {
+      snaps[r.player.id] = { name: r.player.name, avatar: r.player.avatar || '', points: Number(r.player.points) || 0 };
+    });
+    const masterTourney = {
+      id: `master-top8-${safeSnapshots.year || new Date().getFullYear()}`,
+      name: `Master Top 8 Oficial · ${safeSnapshots.year || new Date().getFullYear()}`,
+      shortName: `Master Top 8 ${safeSnapshots.year || new Date().getFullYear()}`,
+      clubId: clubs[0]?.id || 'club-country',
+      clubName: 'Sede Oficial TOTAL TENIS',
+      surface: 'Arcilla',
+      status: 'IN_PLAY',
+      dateLabel: `DIC ${safeSnapshots.year || new Date().getFullYear()}`,
+      categoryLabel: masterDivFilter === 'ALL' ? 'Top 8 General' : `Top 8 ${masterDivFilter}`,
+      drawSize: 8,
+      minPlayersForDraw: 4,
+      entryFee: 0,
+      includesBalls: true,
+      hasConsolation: false,
+      includesItems: ['Inscripción gratuita por mérito anual', '2 Grupos de 4 + Gran Final'],
+      banner: ASSETS.torneoMasterTop8,
+      bannerUrl: ASSETS.torneoMasterTop8,
+      prizes: { trophy: 'Copa Mayor de Maestro TOTAL TENIS', points: 'Evento Oficial de Maestros' },
+      participantsIds: qIds,
+      pendingPaymentIds: [],
+      bracketResults: {
+        _pro: {
+          visibility: 'PUBLIC',
+          discipline: 'SINGLES',
+          organizerName: 'TOTAL TENIS · Circuito Oficial',
+          modality: 'PRESENCIAL',
+          matchFormat: 'BEST_3',
+          playerSnapshots: snaps,
+          categories: [
+            {
+              id: 'cat-master',
+              label: masterDivFilter === 'ALL' ? 'Master Top 8' : `Master ${masterDivFilter}`,
+              drawSize: 8,
+              entryFee: 0,
+              matchFormat: 'BEST_3',
+              stageMode: 'GROUP_STAGE',
+              groups: drawRes.groups,
+              drawLocked: true,
+              drawMethod: 'SEEDED_RANDOM',
+              drawSeededAt: drawRes.seededAt,
+              drawSlots: drawRes.slots,
+              seedMap: drawRes.seedMap,
+              participantsIds: qIds,
+              pendingPaymentIds: [],
+            },
+          ],
+          matches: {},
+          gallery: [],
+          createdAt: new Date().toISOString(),
+        },
+      },
+    };
+    persistTournamentUpdate(masterTourney);
+    setActiveTab('torneos');
+    handleOpenTournamentModal(masterTourney, 'cuadro', 'cat-master');
+    triggerHaptic('success');
+    if (onNotify) onNotify('¡Master Top 8 Oficial lanzado en vivo con Grupos A y B!', 'success');
   };
 
   // Unirse a Sala Privada por código estilo videojuego (TT-XXXX)
@@ -1006,14 +1550,26 @@ export default function TorneosView({
   // Guardar parche de partido en vivo / validación Director / asignación de Árbitro
   const handleSaveProMatchPatch = (compositeKey, matchPatch, metaOpts = {}) => {
     if (!selectedTournament || !activePro) return;
-    const prevMatches = activePro.matches || {};
-    const prevMatch = prevMatches[compositeKey] || {};
+    let baseMatches = activePro.matches || {};
+    if (metaOpts.cascadeReset && metaOpts.catId && metaOpts.editedMatchId) {
+      baseMatches = clearDownstreamMatchesForEdit(baseMatches, metaOpts.catId, metaOpts.editedMatchId);
+    }
+    const prevMatch = baseMatches[compositeKey] || {};
     const nextMatch = { ...prevMatch, ...matchPatch, updatedAt: new Date().toISOString() };
-    const nextMatches = { ...prevMatches, [compositeKey]: nextMatch };
+    const nextMatches = { ...baseMatches, [compositeKey]: nextMatch };
 
     const isFinalFinish = compositeKey.endsWith('__FINAL') && nextMatch.status === 'FINISHED';
+    const activeCatsForFinish = activePro.categories.filter(
+      (c) => (c.participantsIds || []).length >= 2 || c.drawLocked
+    );
+    const allActiveCatsFinished =
+      activeCatsForFinish.length > 0 &&
+      activeCatsForFinish.every((c) => {
+        const fin = nextMatches[`${c.id}__FINAL`];
+        return Boolean(fin && fin.status === 'FINISHED' && fin.winnerSide);
+      });
     const nextStatus =
-      isFinalFinish && activePro.categories.length <= 1
+      isFinalFinish && allActiveCatsFinished
         ? 'FINISHED'
         : selectedTournament.status === 'OPEN' &&
           (nextMatch.status === 'IN_PLAY' || nextMatch.status === 'FINISHED')
@@ -1032,8 +1588,30 @@ export default function TorneosView({
       },
     };
     persistTournamentUpdate(updated);
-    if (metaOpts.notifyAdvance && onAdminUpdateBracketResult && !isPrivateTournament(selectedTournament)) {
-      // Compatibilidad con notificaciones push en App.jsx si aplica
+    if (
+      metaOpts.notifyAdvance &&
+      !isPrivateTournament(selectedTournament) &&
+      onTournamentMatchOfficialResult &&
+      metaOpts.winnerId &&
+      metaOpts.loserId
+    ) {
+      const catId = compositeKey.split('__')[0];
+      const catObj = activePro.categories.find((c) => c.id === catId);
+      const gemRewards = catObj?.gemRewards || activePro.gemRewards || { champion: 0, finalist: 0 };
+      onTournamentMatchOfficialResult({
+        tournamentId: selectedTournament.id,
+        tournamentName: selectedTournament.name,
+        categoryId: catId,
+        categoryLabel: catObj?.label || '',
+        matchKey: compositeKey,
+        matchId: metaOpts.matchObj?.id || compositeKey.split('__')[1] || '',
+        isFinal: isFinalFinish,
+        isWalkover: Boolean(metaOpts.isWalkover),
+        winnerId: metaOpts.winnerId,
+        loserId: metaOpts.loserId,
+        scoreSummary: metaOpts.scoreSummary || nextMatch.score || '',
+        gemRewards,
+      });
     }
   };
 
@@ -1094,42 +1672,264 @@ export default function TorneosView({
     if (onNotify) onNotify('Jugador retirado de la sala privada.', 'info');
   };
 
-  // Sortear e iniciar cuadro (ordena por ELO y bloquea nuevas entradas en Sala Privada)
-  const handleDrawAndStartCategory = () => {
-    if (!selectedTournament || !activePro || !activeCategoryObj || !isSelectedDirector) return;
-    const ids = [...(activeCategoryObj.participantsIds || [])];
-    if (ids.length < 4) {
-      triggerHaptic('warning');
-      if (onNotify) onNotify('Se necesitan mínimo 4 jugadores inscritos para armar las llaves.', 'warning');
+  // Rechazar pago pendiente en la categoría activa (Director o Admin)
+  const handleDirectorRejectPlayerInCategory = (playerId, catId) => {
+    if (!selectedTournament || !activePro || !isSelectedDirector) return;
+    if (onAdminRejectInscription && !isPrivateTournament(selectedTournament)) {
+      onAdminRejectInscription(selectedTournament.id, playerId, catId);
       return;
     }
-    const seeded = ids.sort(
-      (a, b) => (Number(playersMap[b]?.points) || 0) - (Number(playersMap[a]?.points) || 0)
-    );
     const nextCats = activePro.categories.map((c) =>
-      c.id === activeCategoryObj.id ? { ...c, participantsIds: seeded } : c
+      c.id === catId
+        ? { ...c, pendingPaymentIds: (c.pendingPaymentIds || []).filter((id) => id !== playerId) }
+        : c
     );
+    const allPending = Array.from(new Set(nextCats.flatMap((c) => c.pendingPaymentIds || [])));
     const updated = {
       ...selectedTournament,
-      status: 'IN_PLAY',
+      pendingPaymentIds: allPending,
+      bracketResults: {
+        ...(selectedTournament.bracketResults || {}),
+        _pro: { ...activePro, categories: nextCats },
+      },
+    };
+    persistTournamentUpdate(updated);
+    triggerHaptic('medium');
+    if (onNotify) onNotify('Solicitud de inscripción rechazada.', 'info');
+  };
+
+  // Retirar inscrito de una categoría antes de su sorteo (Oficial o Privada)
+  const handleDirectorRemovePlayerFromCategory = (playerId, catId) => {
+    if (!selectedTournament || !activePro || !isSelectedDirector) return;
+    const catObj = activePro.categories.find((c) => c.id === catId);
+    if (catObj?.drawLocked) {
+      triggerHaptic('warning');
+      if (onNotify) onNotify('Esta categoría ya fue sorteada; reabre inscripciones si aún no hay partidos jugados.', 'warning');
+      return;
+    }
+    const nextCats = activePro.categories.map((c) =>
+      c.id === catId
+        ? {
+            ...c,
+            participantsIds: (c.participantsIds || []).filter((id) => id !== playerId),
+            pendingPaymentIds: (c.pendingPaymentIds || []).filter((id) => id !== playerId),
+          }
+        : c
+    );
+    const allApproved = Array.from(new Set(nextCats.flatMap((c) => c.participantsIds || [])));
+    const allPending = Array.from(new Set(nextCats.flatMap((c) => c.pendingPaymentIds || [])));
+    const updated = {
+      ...selectedTournament,
+      participantsIds: allApproved,
+      pendingPaymentIds: allPending,
+      bracketResults: {
+        ...(selectedTournament.bracketResults || {}),
+        _pro: { ...activePro, categories: nextCats },
+      },
+    };
+    persistTournamentUpdate(updated);
+    triggerHaptic('medium');
+    if (onNotify) onNotify('Jugador retirado de la categoría.', 'info');
+  };
+
+  // Mover inscrito de una categoría a otra antes del sorteo (ej. corregir a su categoría real)
+  const handleDirectorMovePlayerCategory = (playerId, fromCatId, toCatId) => {
+    if (!selectedTournament || !activePro || !isSelectedDirector || !toCatId || fromCatId === toCatId) return;
+    const fromCat = activePro.categories.find((c) => c.id === fromCatId);
+    const toCat = activePro.categories.find((c) => c.id === toCatId);
+    if (!fromCat || !toCat) return;
+    if (fromCat.drawLocked || toCat.drawLocked) {
+      triggerHaptic('warning');
+      if (onNotify) onNotify('No se puede mover entre categorías ya sorteadas.', 'warning');
+      return;
+    }
+    const toRealCount = (toCat.participantsIds || []).filter((id) => Boolean(playersMap[id])).length;
+    if (toRealCount >= (Number(toCat.drawSize) || 16)) {
+      triggerHaptic('warning');
+      if (onNotify) onNotify(`La categoría ${toCat.label} ya está llena.`, 'warning');
+      return;
+    }
+    const nextCats = activePro.categories.map((c) => {
+      if (c.id === fromCatId) {
+        return {
+          ...c,
+          participantsIds: (c.participantsIds || []).filter((id) => id !== playerId),
+        };
+      }
+      if (c.id === toCatId) {
+        return {
+          ...c,
+          pendingPaymentIds: (c.pendingPaymentIds || []).filter((id) => id !== playerId),
+          participantsIds: Array.from(new Set([...(c.participantsIds || []), playerId])),
+        };
+      }
+      return c;
+    });
+    const allApproved = Array.from(new Set(nextCats.flatMap((c) => c.participantsIds || [])));
+    const allPending = Array.from(new Set(nextCats.flatMap((c) => c.pendingPaymentIds || [])));
+    const updated = {
+      ...selectedTournament,
+      participantsIds: allApproved,
+      pendingPaymentIds: allPending,
+      bracketResults: {
+        ...(selectedTournament.bracketResults || {}),
+        _pro: { ...activePro, categories: nextCats },
+      },
+    };
+    persistTournamentUpdate(updated);
+    triggerHaptic('success');
+    if (onNotify) onNotify(`Jugador movido a ${toCat.label}.`, 'success');
+  };
+
+  const handleGenerateDrawPreview = (methodOverride = null, stageOverride = null) => {
+    if (!selectedTournament || !activePro || !activeCategoryObj || !isSelectedDirector) return;
+    const validIds = (activeCategoryObj.participantsIds || []).filter((id) => Boolean(playersMap[id]));
+    if (validIds.length < 3) {
+      triggerHaptic('warning');
+      if (onNotify) onNotify(`Se necesitan mínimo 3 jugadores inscritos en ${activeCategoryObj.label} (Triangular) o 4+ (Llaves).`, 'warning');
+      return;
+    }
+    if (activeBracket && activeBracket.playedMatchesCount > 0) {
+      triggerHaptic('warning');
+      if (onNotify) onNotify('Esta categoría ya tiene partidos jugados y no puede re-sortearse.', 'warning');
+      return;
+    }
+    const method = methodOverride || drawMethodMode || 'SEEDED_RANDOM';
+    const stage = stageOverride || drawStageMode || 'KNOCKOUT';
+    const previewRes = generateOfficialCategoryDraw(
+      validIds,
+      playersMap,
+      activeCategoryObj.drawSize,
+      method,
+      stage
+    );
+    setDrawPreview({ catId: activeCategoryObj.id, result: previewRes });
+    triggerHaptic('light');
+  };
+
+  const handleDrawAndStartCategory = (methodOverride = null, explicitResult = null) => {
+    if (!selectedTournament || !activePro || !activeCategoryObj || !isSelectedDirector) return;
+    const validIds = (activeCategoryObj.participantsIds || []).filter((id) => Boolean(playersMap[id]));
+    if (validIds.length < 3) {
+      triggerHaptic('warning');
+      if (onNotify) onNotify(`Se necesitan mínimo 3 jugadores inscritos en ${activeCategoryObj.label} para sortear.`, 'warning');
+      return;
+    }
+    if (activeBracket && activeBracket.playedMatchesCount > 0) {
+      triggerHaptic('warning');
+      if (onNotify) onNotify('Esta categoría ya tiene partidos jugados y no puede re-sortearse.', 'warning');
+      return;
+    }
+    const method = methodOverride || drawMethodMode || 'SEEDED_RANDOM';
+    const drawResult =
+      explicitResult ||
+      generateOfficialCategoryDraw(
+        validIds,
+        playersMap,
+        activeCategoryObj.drawSize,
+        method,
+        drawStageMode
+      );
+    const nextSnaps = { ...(activePro.playerSnapshots || {}) };
+    validIds.forEach((pid) => {
+      const pl = playersMap[pid];
+      if (pl) {
+        nextSnaps[pid] = { name: pl.name, avatar: pl.avatar || '', points: Number(pl.points) || 0 };
+      }
+    });
+    const nextCats = activePro.categories.map((c) =>
+      c.id === activeCategoryObj.id
+        ? {
+            ...c,
+            drawLocked: true,
+            stageMode: drawResult.stageMode || 'KNOCKOUT',
+            groups: drawResult.groups || [],
+            drawMethod: drawResult.method,
+            drawSeededAt: drawResult.seededAt,
+            drawSlots: drawResult.slots,
+            seedMap: drawResult.seedMap,
+          }
+        : c
+    );
+    const allCatsLocked = nextCats.every((c) => Boolean(c.drawLocked));
+    const updated = {
+      ...selectedTournament,
+      status: selectedTournament.status === 'FINISHED' ? 'FINISHED' : 'IN_PLAY',
       bracketResults: {
         ...(selectedTournament.bracketResults || {}),
         _pro: {
           ...activePro,
-          drawLocked: true,
+          playerSnapshots: nextSnaps,
+          drawLocked: activePro.visibility === 'PRIVATE' ? true : allCatsLocked,
           categories: nextCats,
         },
       },
     };
     persistTournamentUpdate(updated);
+    setDrawPreview(null);
     triggerHaptic('success');
+    const firstKey =
+      drawResult.stageMode === 'GROUP_STAGE'
+        ? drawResult.groups?.[0]?.id || 'G1'
+        : drawResult.drawSize === 32
+        ? 'R32'
+        : drawResult.drawSize === 4
+        ? 'SF'
+        : drawResult.drawSize === 8
+        ? 'QF'
+        : 'R16';
+    setSelectedRound(firstKey);
     setModalSection('cuadro');
     if (onNotify) {
       onNotify(
-        `¡Cuadro sorteado con cabezas de serie y BYE automático! (${seeded.length} jugadores)`,
+        `¡Cuadro oficial de ${activeCategoryObj.label} publicado! (${validIds.length} jugadores · ${
+          drawResult.stageMode === 'GROUP_STAGE'
+            ? 'Fase de Grupos / Triangular'
+            : drawResult.method === 'PURE_RANDOM'
+            ? 'Azar puro'
+            : 'Cabezas de serie + Azar'
+        }).`,
         'success'
       );
     }
+  };
+
+  // Reabrir inscripciones de SOLO esta categoría (solo permitido si 0 partidos jugados)
+  const handleReopenCategoryInscriptions = () => {
+    if (!selectedTournament || !activePro || !activeCategoryObj || !isSelectedDirector) return;
+    if (activeBracket && activeBracket.playedMatchesCount > 0) {
+      triggerHaptic('warning');
+      if (onNotify) onNotify('No se puede reabrir: ya existen partidos jugados en esta categoría.', 'warning');
+      return;
+    }
+    const nextCats = activePro.categories.map((c) =>
+      c.id === activeCategoryObj.id
+        ? {
+            ...c,
+            drawLocked: false,
+            drawSlots: null,
+            drawMethod: '',
+            drawSeededAt: null,
+            seedMap: {},
+          }
+        : c
+    );
+    const anyStillDrawn = nextCats.some((c) => Boolean(c.drawLocked));
+    const updated = {
+      ...selectedTournament,
+      status: anyStillDrawn ? 'IN_PLAY' : 'OPEN',
+      bracketResults: {
+        ...(selectedTournament.bracketResults || {}),
+        _pro: {
+          ...activePro,
+          drawLocked: false,
+          categories: nextCats,
+        },
+      },
+    };
+    persistTournamentUpdate(updated);
+    triggerHaptic('info');
+    if (onNotify) onNotify(`Inscripciones reabiertas en ${activeCategoryObj.label}.`, 'info');
   };
 
   // Actualizar fecha límite por ronda (Director / Admin)
@@ -1157,14 +1957,18 @@ export default function TorneosView({
     try {
       const url = await uploadCompressedMedia(
         file,
-        'clubs',
+        'tournaments',
         `tn-gal-${selectedTournament.id}-${Date.now()}`
       );
       if (url) {
+        const prevCount = (activePro.gallery || []).length;
         const nextGallery = [
           { url, caption: `${selectedTournament.shortName} · Foto oficial` },
           ...(activePro.gallery || []),
-        ].slice(0, 12);
+        ].slice(0, 16);
+        if (prevCount >= 16 && onNotify) {
+          onNotify('Límite de 16 fotos alcanzado: se reemplazó la más antigua.', 'info');
+        }
         persistTournamentUpdate({
           ...selectedTournament,
           bracketResults: {
@@ -1181,6 +1985,20 @@ export default function TorneosView({
       setUploadingGalleryPhoto(false);
       e.target.value = '';
     }
+  };
+
+  const handleDeleteTournamentPhoto = (idxToRemove) => {
+    if (!selectedTournament || !activePro || !isSelectedDirector) return;
+    const nextGallery = (activePro.gallery || []).filter((_, i) => i !== idxToRemove);
+    persistTournamentUpdate({
+      ...selectedTournament,
+      bracketResults: {
+        ...(selectedTournament.bracketResults || {}),
+        _pro: { ...activePro, gallery: nextGallery },
+      },
+    });
+    triggerHaptic('info');
+    if (onNotify) onNotify('Foto eliminada de la galería.', 'info');
   };
 
   const handleAdminPickWinner = (matchId, side) => {
@@ -1279,6 +2097,8 @@ export default function TorneosView({
                   style={{ flex: 1.2 }}
                   onClick={() => {
                     triggerHaptic('medium');
+                    setEditingTournamentObj(null);
+                    setDuplicateTournamentObj(null);
                     setPublishOfficialOpen(true);
                   }}
                 >
@@ -1309,7 +2129,7 @@ export default function TorneosView({
               {
                 id: 'OPEN',
                 label: `Inscripciones (${
-                  officialTournaments.filter((x) => x.status === 'OPEN' || x.status === 'UPCOMING').length
+                  officialTournaments.filter((x) => isTournamentAcceptingInscriptions(x)).length
                 })`,
               },
               {
@@ -1346,10 +2166,42 @@ export default function TorneosView({
               const tSummary = getTournamentEnrollmentSummary(t, playersMap);
               const tFmt = MATCH_FORMATS[tPro.matchFormat]?.shortLabel || '';
               const club = getClubById(clubs, t.clubId);
-              const enrolledCount = tSummary.enrolledCount;
-              const totalCapacity = tSummary.totalCapacity;
-              const spotsLeft = tSummary.spotsLeft;
-              const fillPct = tSummary.fillPct;
+              const catStats = tPro.categories.map((c) => {
+                const bd = tSummary.categoryBreakdown.find((x) => x.id === c.id) || {
+                  id: c.id,
+                  label: c.label,
+                  drawSize: Number(c.drawSize) || Number(t.drawSize) || 16,
+                  enrolledCount: 0,
+                  spotsLeft: Number(c.drawSize) || 16,
+                  fillPct: 0,
+                  drawLocked: Boolean(c.drawLocked),
+                  state: 'OPEN',
+                };
+                const elig = evaluateCategoryEligibility(c, currentUser, t, playersMap);
+                return {
+                  ...bd,
+                  elig,
+                  userEnrolled: Boolean(currentUser?.id && (c.participantsIds || []).includes(currentUser.id)),
+                  userPending: Boolean(currentUser?.id && (c.pendingPaymentIds || []).includes(currentUser.id)),
+                };
+              });
+              const myEnrolledCats = catStats.filter((c) => c.userEnrolled);
+              const myPendingCats = catStats.filter((c) => c.userPending);
+              const myEligibleOpenCats = catStats.filter((c) => c.elig.allowed);
+              const focusCat =
+                myEnrolledCats[0] ||
+                myPendingCats[0] ||
+                catStats.find((c) => c.elig.isPrimary) ||
+                myEligibleOpenCats[0] ||
+                (catStats.length === 1 ? catStats[0] : null);
+              const isMultiCat = catStats.length > 1;
+              const enrolledCount = focusCat ? focusCat.enrolledCount : tSummary.enrolledCount;
+              const totalCapacity = focusCat ? focusCat.drawSize : tSummary.totalCapacity;
+              const spotsLeft = focusCat ? focusCat.spotsLeft : tSummary.spotsLeft;
+              const fillPct = focusCat ? focusCat.fillPct : tSummary.fillPct;
+              const canEnrollAny = currentUser
+                ? myEligibleOpenCats.length > 0
+                : tSummary.openCategoriesCount > 0;
               const userStatus = getUserTournamentStatus(t);
               const statusChip =
                 t.status === 'IN_PLAY'
@@ -1406,11 +2258,79 @@ export default function TorneosView({
                     )}
 
                     <div className="tt-spots-box">
-                      <div className="tt-spots-head">
-                        <span><strong>{enrolledCount}</strong>/{totalCapacity} cupos</span>
-                        <span>{spotsLeft > 0 ? `Quedan ${spotsLeft}` : 'Cuadro lleno'}</span>
-                      </div>
-                      <div className="tt-spots-track"><div className="tt-spots-fill" style={{ width: `${fillPct}%` }} /></div>
+                      {isMultiCat ? (
+                        <>
+                          <div className="tt-spots-head">
+                            {focusCat ? (
+                              <>
+                                <span>
+                                  {currentUser ? `Tu cat. (${focusCat.label})` : `Cat. ${focusCat.label}`}:{' '}
+                                  <strong>{focusCat.enrolledCount}</strong>/{focusCat.drawSize}
+                                </span>
+                                <span>
+                                  {focusCat.state === 'FINISHED'
+                                    ? 'Finalizada'
+                                    : focusCat.state === 'IN_PLAY'
+                                    ? 'Sorteada · En juego'
+                                    : focusCat.spotsLeft > 0
+                                    ? `Quedan ${focusCat.spotsLeft}`
+                                    : 'Cuadro lleno'}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <span>
+                                  <strong>{tSummary.openCategoriesCount}</strong>/{catStats.length} categorías abiertas
+                                </span>
+                                <span>{tSummary.enrolledCount} inscritos reales</span>
+                              </>
+                            )}
+                          </div>
+                          {focusCat && (
+                            <div className="tt-spots-track">
+                              <div className="tt-spots-fill" style={{ width: `${focusCat.fillPct}%` }} />
+                            </div>
+                          )}
+                          <div className="tt-card-cats-mini-rail" aria-label="Cupos reales por categoría">
+                            {catStats.map((cs) => (
+                              <button
+                                key={cs.id}
+                                type="button"
+                                className={`tt-card-cat-mini ${cs.userEnrolled ? 'is-mine' : ''} ${
+                                  cs.elig.isPrimary && !cs.userEnrolled ? 'is-primary' : ''
+                                } ${cs.state === 'IN_PLAY' ? 'is-drawn' : ''} ${
+                                  cs.state === 'FULL' || cs.state === 'FINISHED' ? 'is-closed' : ''
+                                } ${currentUser && !cs.elig.allowed && !cs.userEnrolled && !cs.userPending ? 'is-locked' : ''}`}
+                                onClick={() => handleOpenTournamentModal(t, 'cuadro', cs.id)}
+                                title={`${cs.label}: ${cs.enrolledCount}/${cs.drawSize}${cs.elig.reason ? ` · ${cs.elig.reason}` : ''}`}
+                              >
+                                <b>{cs.label}</b>
+                                <span>
+                                  {cs.state === 'IN_PLAY'
+                                    ? 'Sorteada'
+                                    : cs.state === 'FINISHED'
+                                    ? 'Fin'
+                                    : `${cs.enrolledCount}/${cs.drawSize}`}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="tt-spots-head">
+                            <span><strong>{enrolledCount}</strong>/{totalCapacity} cupos</span>
+                            <span>
+                              {focusCat?.state === 'IN_PLAY'
+                                ? 'Sorteado · En juego'
+                                : spotsLeft > 0
+                                ? `Quedan ${spotsLeft}`
+                                : 'Cuadro lleno'}
+                            </span>
+                          </div>
+                          <div className="tt-spots-track"><div className="tt-spots-fill" style={{ width: `${fillPct}%` }} /></div>
+                        </>
+                      )}
                     </div>
 
                     <div className="tt-tcard-prize-strip">
@@ -1424,13 +2344,39 @@ export default function TorneosView({
                       </button>
                       {t.status !== 'FINISHED' && (
                         <>
-                          {userStatus === 'ENROLLED' ? (
-                            <span className="tt-enrolled-pill"><TTIcon name="check" size={14} /> Inscrito</span>
+                          {userStatus === 'ENROLLED' && !canEnrollAny ? (
+                            <span className="tt-enrolled-pill">
+                              <TTIcon name="check" size={14} /> Inscrito
+                              {myEnrolledCats.length > 0 ? ` (${myEnrolledCats.map((c) => c.label).join(', ')})` : ''}
+                            </span>
+                          ) : userStatus === 'ENROLLED' && canEnrollAny ? (
+                            <button
+                              type="button"
+                              className="tt-btn tt-btn-secondary tt-btn-sm"
+                              onClick={() => handleOpenPaymentModal(t)}
+                              title="Puedes inscribirte también en una categoría superior"
+                            >
+                              + Otra cat.
+                            </button>
                           ) : userStatus === 'PENDING_PAYMENT' ? (
-                            <span className="tt-verifying-pill"><TTIcon name="clock" size={14} /> Verificando</span>
+                            <span className="tt-verifying-pill">
+                              <TTIcon name="clock" size={14} /> Verificando
+                              {myPendingCats.length > 0 ? ` (${myPendingCats.map((c) => c.label).join(', ')})` : ''}
+                            </span>
                           ) : (
-                            <button type="button" className="tt-btn tt-btn-primary tt-btn-sm" disabled={spotsLeft === 0} onClick={() => handleOpenPaymentModal(t)}>
-                              {spotsLeft === 0 ? 'Lleno' : 'Inscribirme'}
+                            <button
+                              type="button"
+                              className="tt-btn tt-btn-primary tt-btn-sm"
+                              disabled={!canEnrollAny && !isPlayerCalibrating(currentUser)}
+                              onClick={() => handleOpenPaymentModal(t)}
+                            >
+                              {isPlayerCalibrating(currentUser)
+                                ? 'Inscribirme'
+                                : !canEnrollAny
+                                ? 'Cerrado / Sin cupo'
+                                : Number(t.entryFee) === 0
+                                ? 'Inscribirme Gratis'
+                                : 'Inscribirme'}
                             </button>
                           )}
                         </>
@@ -1442,12 +2388,52 @@ export default function TorneosView({
             })}
           </div>
           )}
+
+          {!isAdmin && (
+            <button
+              type="button"
+              className="tt-priv-official-cta"
+              onClick={() => {
+                triggerHaptic('light');
+                setRequestOfficialOpen(true);
+              }}
+            >
+              <div>
+                <strong>¿Organizas un campeonato de club en Huancayo?</strong>
+                <small>
+                  Solicita tu cuenta de Director de Torneo con llaves interactivas, Modo Árbitro en vivo y difusión oficial.
+                </small>
+              </div>
+              <span>Solicitar ›</span>
+            </button>
+          )}
         </div>
       )}
 
       {/* VISTA 1B: SALAS PRIVADAS (ESTILO VIDEOJUEGO CON CLAVE + CREADOR ANTI-SPAM) */}
       {activeTab === 'privadas' && (
         <div key="tn-privadas" className="tt-tn-stack tt-tn-panel-reveal">
+          {deepLinkPrivateCode && !currentUser && (
+            <div className="tt-my-next-match-banner" style={{ cursor: 'pointer' }} onClick={() => onOpenAuth && onOpenAuth('login')}>
+              <div>
+                <span className="tt-mnm-kicker">INVITACIÓN A SALA PRIVADA</span>
+                <strong>Clave {deepLinkPrivateCode} detectada</strong>
+                <small>Inicia sesión o crea tu cuenta gratis para entrar automáticamente a esta sala.</small>
+              </div>
+              <span className="tt-mnm-go">Entrar ›</span>
+            </div>
+          )}
+          {isAdmin && (
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className={`tt-hof-chip ${showAllPrivateAdmin ? 'is-active' : ''}`}
+                onClick={() => setShowAllPrivateAdmin((v) => !v)}
+              >
+                {showAllPrivateAdmin ? 'Viendo todas las salas (Admin)' : 'Solo mis salas · Ver todas (Admin)'}
+              </button>
+            </div>
+          )}
           <div className="tt-priv-hero-card">
             <div className="tt-priv-hero-top">
               <span className="tt-priv-kicker">TORNEOS ENTRE AMIGOS · ESTILO VIDEOJUEGO</span>
@@ -1505,9 +2491,9 @@ export default function TorneosView({
           ) : (
             <div className="tt-tournaments-grid">
               {myPrivateTournaments.map((room) => {
-                const rPro = getTournamentProConfig(room);
+                const rPro = getTournamentProConfig(room, playersMap);
                 const rCat = rPro.categories[0];
-                const rCount = (rCat?.participantsIds || []).length;
+                const rCount = (rCat?.participantsIds || []).filter((id) => Boolean(playersMap[id])).length;
                 const rMax = Number(rCat?.drawSize) || 8;
                 const inviteUrl =
                   typeof window !== 'undefined'
@@ -1607,6 +2593,38 @@ export default function TorneosView({
               year={safeSnapshots.year}
               customEndDate={currentSeasonObj?.endDate || null}
             />
+
+            <div className="tt-hof-filters" role="tablist" aria-label="División Master Top 8" style={{ position: 'relative', zIndex: 2 }}>
+              {[
+                { id: 'ALL', label: 'General' },
+                { id: 'Varones', label: 'Varones' },
+                { id: 'Damas', label: 'Damas' },
+                { id: 'SENIOR_40', label: '+40 Senior' },
+              ].map((d) => (
+                <button
+                  key={d.id}
+                  type="button"
+                  className={`tt-hof-chip ${masterDivFilter === d.id ? 'is-active' : ''}`}
+                  onClick={() => {
+                    triggerHaptic('light');
+                    setMasterDivFilter(d.id);
+                  }}
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
+
+            {isAdmin && (
+              <button
+                type="button"
+                className="tt-btn tt-btn-primary tt-btn-sm"
+                style={{ width: '100%', position: 'relative', zIndex: 2 }}
+                onClick={handleLaunchMasterTop8Tournament}
+              >
+                🏆 Lanzar Master Top 8 Oficial Jugable (2 Grupos de 4 + Final)
+              </button>
+            )}
 
             <div className="tt-master-pills-bar">
               {[
@@ -1723,16 +2741,62 @@ export default function TorneosView({
           {masterSubTab === 'premios' && (
             <div className="tt-master-rewards-wrap">
               <div className="tt-mr-card is-annual">
-                <span className="tt-mr-kicker is-gold">{ANNUAL_MASTER_TOP8_REWARDS.badge}</span>
-                <h3>{ANNUAL_MASTER_TOP8_REWARDS.title}</h3>
-                <div className="tt-mr-podium">
-                  {ANNUAL_MASTER_TOP8_REWARDS.podium.map((p) => (
-                    <div key={p.place} className="tt-mr-item">
-                      <strong>{p.label}</strong>
-                      <span>{p.rewards.join(' · ')}</span>
-                    </div>
-                  ))}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span className="tt-mr-kicker is-gold">{effectiveMasterRewards.badge}</span>
+                  {isAdmin && onSaveMasterRewards && (
+                    <button
+                      type="button"
+                      className="tt-copy-chip"
+                      onClick={() => {
+                        if (!editingMasterRewards) {
+                          setMasterRewardDraft1((effectiveMasterRewards.podium[0]?.rewards || []).join(' · '));
+                          setMasterRewardDraft2((effectiveMasterRewards.podium[1]?.rewards || []).join(' · '));
+                          setMasterRewardDraft3((effectiveMasterRewards.podium[2]?.rewards || []).join(' · '));
+                        }
+                        setEditingMasterRewards((v) => !v);
+                      }}
+                    >
+                      {editingMasterRewards ? 'Cerrar' : 'Editar Premios'}
+                    </button>
+                  )}
                 </div>
+                <h3>{effectiveMasterRewards.title}</h3>
+                {editingMasterRewards && isAdmin ? (
+                  <div className="tt-tmd-stack" style={{ marginTop: 8 }}>
+                    <input type="text" className="tt-input" value={masterRewardDraft1} onChange={(e) => setMasterRewardDraft1(e.target.value)} placeholder="Premios #1 Campeón (separados por ·)" />
+                    <input type="text" className="tt-input" value={masterRewardDraft2} onChange={(e) => setMasterRewardDraft2(e.target.value)} placeholder="Premios #2 Finalista (separados por ·)" />
+                    <input type="text" className="tt-input" value={masterRewardDraft3} onChange={(e) => setMasterRewardDraft3(e.target.value)} placeholder="Premios #3 Semifinalista (separados por ·)" />
+                    <button
+                      type="button"
+                      className="tt-btn tt-btn-primary tt-btn-sm"
+                      onClick={() => {
+                        const split = (txt) => txt.split('·').map((s) => s.trim()).filter(Boolean);
+                        onSaveMasterRewards({
+                          podium: [
+                            { place: 1, rewards: split(masterRewardDraft1) },
+                            { place: 2, rewards: split(masterRewardDraft2) },
+                            { place: 3, rewards: split(masterRewardDraft3) },
+                          ],
+                          updatedAt: new Date().toISOString(),
+                        });
+                        setEditingMasterRewards(false);
+                        triggerHaptic('success');
+                        if (onNotify) onNotify('Premios del Master Top 8 actualizados en vivo.', 'success');
+                      }}
+                    >
+                      Guardar Premios Master Top 8
+                    </button>
+                  </div>
+                ) : (
+                  <div className="tt-mr-podium">
+                    {effectiveMasterRewards.podium.map((p) => (
+                      <div key={p.place} className="tt-mr-item">
+                        <strong>{p.label}</strong>
+                        <span>{p.rewards.join(' · ')}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="tt-mr-card">
@@ -1756,7 +2820,7 @@ export default function TorneosView({
       {activeTab === 'fama' && (
         <div key="tn-fama" className="tt-tn-stack tt-tn-panel-reveal">
           <div className="tt-hof-filters">
-            {['ALL', '3ª Cat.', '4ª Cat.', '5ª A', 'Damas'].map((catLabel) => (
+            {hofCategoryOptions.map((catLabel) => (
               <button
                 key={catLabel}
                 type="button"
@@ -1829,6 +2893,74 @@ export default function TorneosView({
       >
         {selectedTournament && activeBracket && activePro && activeCategoryObj && (
           <div className="tt-tmodal-wrap">
+            {/* Barra rápida de acciones (Compartir enlace directo + Control Admin/Director/Anfitrión) */}
+            <div className="tt-m1-top-actions">
+              <button
+                type="button"
+                className="tt-copy-chip"
+                onClick={() => {
+                  const url =
+                    typeof window !== 'undefined'
+                      ? activePro.visibility === 'PRIVATE'
+                        ? `${window.location.origin}/?sala=${encodeURIComponent(activePro.accessCode)}`
+                        : `${window.location.origin}/?torneo=${encodeURIComponent(selectedTournament.id)}&cat=${encodeURIComponent(activeCategoryObj.id)}`
+                      : '';
+                  handleCopyText(url, 'Enlace directo del torneo');
+                }}
+              >
+                🔗 Compartir enlace
+              </button>
+
+              {activePro.visibility === 'PRIVATE' && !isSelectedDirector && !activePro.drawLocked && currentUser && (
+                <button type="button" className="tt-copy-chip is-danger-chip" onClick={handleLeavePrivateRoom}>
+                  Salir de la sala
+                </button>
+              )}
+
+              {isSelectedDirector && (
+                <>
+                  {activePro.visibility !== 'PRIVATE' && isAdmin && (
+                    <>
+                      <button
+                        type="button"
+                        className="tt-copy-chip"
+                        onClick={() => {
+                          setEditingTournamentObj(selectedTournament);
+                          setDuplicateTournamentObj(null);
+                          setPublishOfficialOpen(true);
+                        }}
+                      >
+                        ✎ Editar
+                      </button>
+                      <button
+                        type="button"
+                        className="tt-copy-chip"
+                        onClick={() => {
+                          setEditingTournamentObj(null);
+                          setDuplicateTournamentObj(selectedTournament);
+                          setPublishOfficialOpen(true);
+                        }}
+                      >
+                        ⧉ Duplicar
+                      </button>
+                    </>
+                  )}
+                  <button type="button" className="tt-copy-chip" onClick={handleToggleFinishTournament}>
+                    {selectedTournament.status === 'FINISHED' ? '↺ Reactivar' : '✓ Finalizar'}
+                  </button>
+                  {onDeleteTournament && (
+                    <button
+                      type="button"
+                      className="tt-copy-chip is-danger-chip"
+                      onClick={handleDeleteCurrentTournament}
+                    >
+                      {confirmDeleteTourneyId === selectedTournament.id ? '¿Confirmar borrar?' : '🗑 Eliminar'}
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+
             {/* Clave visible si es Sala Privada */}
             {activePro.visibility === 'PRIVATE' && (
               <div className="tt-priv-modal-banner">
@@ -1846,33 +2978,55 @@ export default function TorneosView({
               </div>
             )}
 
-            {/* Tarjeta destacada: TU PRÓXIMO CRUCE */}
-            {myNextMatchInTournament && (
+            {/* Franja EN VIVO AHORA (salta directo a cualquier partido en cancha #60) */}
+            {tournamentLiveAndScheduled.live.length > 0 && (
+              <div className="tt-live-now-rail">
+                {tournamentLiveAndScheduled.live.map(({ match: lm, catLabel, catId }) => (
+                  <button
+                    key={lm.compositeKey}
+                    type="button"
+                    className="tt-live-now-chip"
+                    onClick={() => {
+                      triggerHaptic('medium');
+                      setSelectedCategoryId(catId);
+                      setActiveMatchDetail(lm);
+                    }}
+                  >
+                    <span className="tt-live-dot-pulse" />
+                    <b>EN VIVO · {catLabel}:</b> {lm.playerA?.name?.split(' ')[0]} vs {lm.playerB?.name?.split(' ')[0]} ({formatTournamentLiveScore(lm.liveScore) || '0-0'})
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Tarjetas destacadas: TODOS MIS PRÓXIMOS CRUCES (#35) */}
+            {myNextMatchesInTournament.map((item) => (
               <button
+                key={item.match.compositeKey}
                 type="button"
                 className="tt-my-next-match-banner"
                 onClick={() => {
                   triggerHaptic('medium');
-                  setSelectedCategoryId(myNextMatchInTournament.catId);
-                  setActiveMatchDetail(myNextMatchInTournament.match);
+                  setSelectedCategoryId(item.catId);
+                  setActiveMatchDetail(item.match);
                 }}
               >
                 <div>
                   <span className="tt-mnm-kicker">
-                    TU PRÓXIMO CRUCE · {myNextMatchInTournament.catLabel} ·{' '}
-                    {myNextMatchInTournament.match.roundLabel}
+                    TU PRÓXIMO CRUCE · {item.catLabel} · {item.match.roundLabel}
                   </span>
                   <strong>
-                    {myNextMatchInTournament.match.playerA?.name} vs{' '}
-                    {myNextMatchInTournament.match.playerB?.name}
+                    {item.match.playerA?.name} vs {item.match.playerB?.name}
                   </strong>
                   <small>
-                    Toca para coordinar por WhatsApp, ver H2H o seguir el marcador en vivo
+                    {item.match.scheduledDate
+                      ? `📅 ${item.match.scheduledDate} ${item.match.scheduledTime || ''} · ${item.match.court}`
+                      : 'Toca para coordinar por WhatsApp, reportar resultado o ver H2H'}
                   </small>
                 </div>
                 <span className="tt-mnm-go">Abrir ›</span>
               </button>
-            )}
+            ))}
 
             {/* Selector Multi-Categoría (igual al que ya conocen en Huancayo) */}
             {activePro.categories.length > 1 && (
@@ -1887,12 +3041,18 @@ export default function TorneosView({
                     onClick={() => {
                       triggerHaptic('light');
                       setSelectedCategoryId(cat.id);
-                      const dSz = Number(cat.drawSize) || 16;
-                      setSelectedRound(dSz === 4 ? 'SF' : dSz === 8 ? 'QF' : 'R16');
+                      setDrawPreview(null);
+                      setSelectedRound(resolveInitialRoundKeyForCat(selectedTournament, cat));
                     }}
                   >
                     <span>{cat.label}</span>
-                    <small>{(cat.participantsIds || []).filter((id) => Boolean(playersMap[id])).length}</small>
+                    <small>
+                      {(cat.participantsIds || []).filter((id) => Boolean(playersMap[id])).length}
+                      {cat.drawLocked ? ' · ✓' : ''}
+                      {isSelectedDirector && (cat.pendingPaymentIds || []).length > 0
+                        ? ` · ⏳${cat.pendingPaymentIds.length}`
+                        : ''}
+                    </small>
                   </button>
                 ))}
               </div>
@@ -1914,6 +3074,55 @@ export default function TorneosView({
 
             {modalSection === 'cuadro' && (
               <div className="tt-bracket-section">
+                {activeBracket.champion && (
+                  <div className="tt-cat-champ-banner">
+                    <TTIcon name="trophy" size={18} style={{ color: '#E5C16C', flexShrink: 0 }} />
+                    <div>
+                      <small>CAMPEÓN DE {activeCategoryObj.label.toUpperCase()}</small>
+                      <strong>{activeBracket.champion.name}</strong>
+                    </div>
+                  </div>
+                )}
+
+                {!activeBracket.isDrawn ? (
+                  <div className="tt-await-draw-card">
+                    <span className="tt-await-kicker">
+                      CATEGORÍA INDEPENDIENTE · {activeCategoryObj.label.toUpperCase()}
+                    </span>
+                    <strong>
+                      {activeBracket.enrolledPlayers.length >= activeCategoryObj.drawSize
+                        ? `Cuadro lleno (${activeBracket.enrolledPlayers.length}/${activeCategoryObj.drawSize}) · Listo para sorteo`
+                        : `Inscripciones abiertas (${activeBracket.enrolledPlayers.length}/${activeCategoryObj.drawSize} cupos)`}
+                    </strong>
+                    <p>
+                      Cada categoría se sortea de manera independiente apenas cierre su fecha límite
+                      o se complete su cuadro. Las llaves oficiales y BYEs aparecerán aquí al ejecutar el sorteo.
+                    </p>
+                    <div className="tt-await-actions">
+                      <button
+                        type="button"
+                        className="tt-btn tt-btn-secondary tt-btn-sm"
+                        onClick={() => setModalSection('participantes')}
+                      >
+                        Ver Inscritos ({activeBracket.enrolledPlayers.length}/{activeCategoryObj.drawSize})
+                      </button>
+                      {isSelectedDirector && (
+                        <button
+                          type="button"
+                          className="tt-btn tt-btn-primary tt-btn-sm"
+                          disabled={activeBracket.enrolledPlayers.length < 3}
+                          onClick={() => {
+                            setModalSection('participantes');
+                            handleGenerateDrawPreview(drawMethodMode, drawStageMode);
+                          }}
+                        >
+                          Preparar Sorteo ({activeCategoryObj.label})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <>
                 <div className="tt-bracket-toolbar">
                   <div className="tt-bview-switch" role="tablist">
                     <button
@@ -1942,9 +3151,57 @@ export default function TorneosView({
                   </small>
                 </div>
 
+                {/* Buscador rápido por jugador + Botón Imprimir Cuadro (#34, #35) */}
+                <div className="tt-bracket-search-row">
+                  <input
+                    type="search"
+                    className="tt-input tt-bsearch-input"
+                    value={playerSearchQuery}
+                    onChange={(e) => setPlayerSearchQuery(e.target.value)}
+                    placeholder="Buscar jugador en este cuadro..."
+                  />
+                  {isSelectedDirector && (
+                    <button type="button" className="tt-copy-chip" onClick={handlePrintBracketSheet}>
+                      🖨 Imprimir
+                    </button>
+                  )}
+                </div>
+
+                {activeBracket.stageMode === 'GROUP_STAGE' && activeBracket.groupTables?.length > 0 && (
+                  <div className="tt-group-tables-stack">
+                    {activeBracket.groupTables.map((gt) => (
+                      <div key={gt.id} className="tt-group-table-card">
+                        <strong>{gt.label} · Tabla de Posiciones</strong>
+                        <div className="tt-gt-rows">
+                          {gt.standings.map((st, sIdx) => (
+                            <div key={st.player.id} className={`tt-gt-row ${sIdx < 2 ? 'is-qual' : ''}`}>
+                              <span>#{sIdx + 1}</span>
+                              <b>{st.player.name}</b>
+                              <small>{st.played} PJ · {st.wins}G-{st.losses}P</small>
+                              <strong>{st.pts} pts</strong>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {bracketViewMode === 'tree' ? (
                   <PanoramicBracketTree
-                    roundsOrder={activeBracket.roundsOrder}
+                    roundsOrder={
+                      playerSearchQuery.trim()
+                        ? activeBracket.roundsOrder.map((rd) => ({
+                            ...rd,
+                            matches: rd.matches.filter((m) =>
+                              `${m.playerA?.name || ''} ${m.playerB?.name || ''}`
+                                .toLowerCase()
+                                .includes(playerSearchQuery.trim().toLowerCase())
+                            ),
+                          }))
+                        : activeBracket.roundsOrder
+                    }
+                    highlightPlayerId={currentUser?.id || null}
                     onSelectMatch={(m) => setActiveMatchDetail(m)}
                   />
                 ) : (
@@ -1983,6 +3240,8 @@ export default function TorneosView({
                     </div>
                   </>
                 )}
+                  </>
+                )}
               </div>
             )}
 
@@ -2005,25 +3264,140 @@ export default function TorneosView({
             {modalSection === 'participantes' && (
               <div className="tt-participants-section">
                 {isSelectedDirector && (
-                  <div className="tt-director-bar-box">
-                    <div>
+                  <div className="tt-director-bar-box is-draw-panel">
+                    <div style={{ width: '100%' }}>
                       <strong>
                         {activePro.visibility === 'PRIVATE'
-                          ? 'Panel Anfitrión de Sala'
-                          : 'Panel Director de Torneo'}
+                          ? `Sorteo de Sala · ${activeCategoryObj.label}`
+                          : `Sorteo Independiente · ${activeCategoryObj.label}`}
                       </strong>
                       <small>
-                        Categoría {activeCategoryObj.label}: {activeBracket.enrolledPlayers.length}{' '}
-                        inscritos (mín. 4 para sortear con BYE).
+                        {activeBracket.isDrawn
+                          ? `✓ Cuadro sorteado (${
+                              activeBracket.drawMethod === 'PURE_RANDOM'
+                                ? 'Azar puro'
+                                : 'Cabezas de serie + Azar'
+                            }) · ${activeBracket.playedMatchesCount} partido(s) jugado(s).`
+                          : `${activeBracket.enrolledPlayers.length}/${activeCategoryObj.drawSize} inscritos en esta categoría (mín. 4 para sortear; las demás categorías siguen abiertas).`}
                       </small>
                     </div>
-                    <button
-                      type="button"
-                      className="tt-btn tt-btn-primary tt-btn-sm"
-                      onClick={handleDrawAndStartCategory}
-                    >
-                      Sortear Cuadro con BYE
-                    </button>
+
+                    {(!activeBracket.isDrawn || activeBracket.playedMatchesCount === 0) && (
+                      <div className="tt-draw-controls-row">
+                        <select
+                          className="tt-pay-select tt-draw-method-sel"
+                          value={drawMethodMode}
+                          onChange={(e) => setDrawMethodMode(e.target.value)}
+                          aria-label="Método de sorteo"
+                        >
+                          <option value="SEEDED_RANDOM">Cabezas de serie + Azar</option>
+                          <option value="PURE_RANDOM">Azar Puro</option>
+                        </select>
+                        {activeBracket.enrolledPlayers.length <= 8 && (
+                          <select
+                            className="tt-pay-select tt-draw-method-sel"
+                            value={drawStageMode}
+                            onChange={(e) => setDrawStageMode(e.target.value)}
+                            aria-label="Sistema de juego"
+                          >
+                            <option value="KNOCKOUT">Llaves directas</option>
+                            <option value="GROUP_STAGE">Triangular / Grupos</option>
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          className="tt-btn tt-btn-primary tt-btn-sm"
+                          disabled={activeBracket.enrolledPlayers.length < 3}
+                          onClick={() => handleGenerateDrawPreview(drawMethodMode, drawStageMode)}
+                        >
+                          {activeBracket.isDrawn ? 'Vista previa Re-sorteo' : 'Vista Previa Sorteo'}
+                        </button>
+                        {!activeBracket.isDrawn && (
+                          <button
+                            type="button"
+                            className="tt-btn tt-btn-ghost tt-btn-sm"
+                            onClick={handleToggleCloseCategoryInscriptions}
+                          >
+                            {activeCategoryObj.inscriptionsClosed ? 'Abrir Insc.' : 'Cerrar Insc.'}
+                          </button>
+                        )}
+                        {activeBracket.isDrawn && activeBracket.playedMatchesCount === 0 && (
+                          <button
+                            type="button"
+                            className="tt-btn tt-btn-ghost tt-btn-sm"
+                            onClick={handleReopenCategoryInscriptions}
+                          >
+                            Reabrir
+                          </button>
+                        )}
+                      </div>
+
+                      {drawPreview && drawPreview.catId === activeCategoryObj.id && (
+                        <div className="tt-draw-preview-box">
+                          <strong>
+                            👁 Vista Previa ({drawPreview.result.stageMode === 'GROUP_STAGE'
+                              ? 'Grupos / Triangular'
+                              : `Cuadro de ${drawPreview.result.drawSize}`}) · Aún NO publicado
+                          </strong>
+                          <small>
+                            {drawPreview.result.stageMode === 'GROUP_STAGE'
+                              ? drawPreview.result.groups
+                                  .map((g) => `${g.label}: ${g.playerIds.map((id) => playersMap[id]?.name?.split(' ')[0] || id).join(', ')}`)
+                                  .join(' | ')
+                              : `Cabezas de serie sembrados: ${Object.keys(drawPreview.result.seedMap || {}).length}. Puedes mezclar de nuevo antes de publicar.`}
+                          </small>
+                          <div style={{ display: 'flex', gap: 7, marginTop: 6, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="tt-btn tt-btn-secondary tt-btn-sm"
+                              onClick={() => handleGenerateDrawPreview(drawMethodMode, drawStageMode)}
+                            >
+                              ↻ Mezclar otra vez
+                            </button>
+                            <button
+                              type="button"
+                              className="tt-btn tt-btn-primary tt-btn-sm"
+                              style={{ flex: 1 }}
+                              onClick={() => handleDrawAndStartCategory(drawMethodMode, drawPreview.result)}
+                            >
+                              ✓ Publicar Cuadro Oficial
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {!activeBracket.isDrawn && (
+                        <div className="tt-manual-enroll-row">
+                          <select
+                            className="tt-pay-select"
+                            style={{ flex: 1 }}
+                            value={manualEnrollPlayerId}
+                            onChange={(e) => setManualEnrollPlayerId(e.target.value)}
+                          >
+                            <option value="">+ Inscribir jugador en mesa (pago efectivo / pase)...</option>
+                            {players
+                              .filter(
+                                (pl) =>
+                                  !pl.isTutorOnly &&
+                                  !(activeCategoryObj.participantsIds || []).includes(pl.id)
+                              )
+                              .map((pl) => (
+                                <option key={pl.id} value={pl.id}>
+                                  {pl.name} ({getCategoryByPoints(pl.points).name} · {Number(pl.points || 0)} pts)
+                                </option>
+                              ))}
+                          </select>
+                          <button
+                            type="button"
+                            className="tt-btn tt-btn-secondary tt-btn-sm"
+                            disabled={!manualEnrollPlayerId}
+                            onClick={handleDirectorManualEnroll}
+                          >
+                            Inscribir
+                          </button>
+                        </div>
+                      )}
+                    )}
                   </div>
                 )}
 
@@ -2036,19 +3410,35 @@ export default function TorneosView({
                     {activeCategoryObj.pendingPaymentIds.map((pid) => {
                       const p = playersMap[pid];
                       if (!p) return null;
+                      const isOver = isPlayerOverqualifiedForCategory(activeCategoryObj, p);
                       return (
                         <div key={pid} className="tt-admin-pending-row">
-                          <span>{p.name}</span>
-                          <button
-                            type="button"
-                            className="tt-btn tt-btn-primary tt-btn-sm"
-                            onClick={() => {
-                              triggerHaptic('success');
-                              handleDirectorApprovePlayerInCategory(pid, activeCategoryObj.id);
-                            }}
-                          >
-                            Aprobar
-                          </button>
+                          <div style={{ minWidth: 0 }}>
+                            <span style={{ display: 'block', fontWeight: 800 }}>{p.name}</span>
+                            <small style={{ color: isOver ? '#FCA5A5' : 'var(--tt-text-muted)' }}>
+                              {getCategoryByPoints(p.points).name} · {Number(p.points || 0).toLocaleString('es-PE')} pts
+                              {isOver ? ' · ⚠ Nivel superior' : ''}
+                            </small>
+                          </div>
+                          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="tt-btn tt-btn-primary tt-btn-sm"
+                              onClick={() => {
+                                triggerHaptic('success');
+                                handleDirectorApprovePlayerInCategory(pid, activeCategoryObj.id);
+                              }}
+                            >
+                              Aprobar
+                            </button>
+                            <button
+                              type="button"
+                              className="tt-btn tt-btn-ghost tt-btn-sm"
+                              onClick={() => handleDirectorRejectPlayerInCategory(pid, activeCategoryObj.id)}
+                            >
+                              Rechazar
+                            </button>
+                          </div>
                         </div>
                       );
                     })}
@@ -2063,32 +3453,114 @@ export default function TorneosView({
                   />
                 ) : (
                   <div className="tt-enrolled-grid">
-                    {activeBracket.enrolledPlayers.map((p, idx) => (
-                      <div key={p.id} className="tt-enrolled-row" onClick={() => { triggerHaptic('light'); if (onOpenPlayerProfile) onOpenPlayerProfile(p); }}>
-                        <span className="tt-enrolled-num">{idx + 1}</span>
-                        <SmartImage src={p.avatar} alt={p.name} initials={p.name} style={{ width: 36, height: 36, borderRadius: '50%', objectFit: 'cover', objectPosition: 'center top', flexShrink: 0 }} />
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <strong>{p.name}</strong>
-                          <small>{getCategoryByPoints(p.points).name}</small>
-                        </div>
-                        <span className="tt-enrolled-pts">{Number(p.points || 0).toLocaleString('es-PE')}</span>
-                        {activePro.visibility === 'PRIVATE' &&
-                          isSelectedDirector &&
-                          !activePro.drawLocked &&
-                          p.id !== activePro.creatorId && (
-                            <button
-                              type="button"
-                              className="tt-kick-mini-btn"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleKickPrivateParticipant(p.id);
-                              }}
+                    {activeBracket.enrolledPlayers.map((p, idx) => {
+                      const overqualified =
+                        activePro.visibility !== 'PRIVATE' &&
+                        isPlayerOverqualifiedForCategory(activeCategoryObj, p);
+                      const canEditSlot =
+                        isSelectedDirector &&
+                        !activeBracket.isDrawn &&
+                        (activePro.visibility !== 'PRIVATE' || p.id !== activePro.creatorId);
+                      const moveTargets = activePro.categories.filter(
+                        (c) => c.id !== activeCategoryObj.id && !c.drawLocked
+                      );
+                      return (
+                        <div key={p.id} className={`tt-enrolled-row ${overqualified ? 'is-overqualified' : ''}`} onClick={() => { triggerHaptic('light'); if (onOpenPlayerProfile) onOpenPlayerProfile(p); }}>
+                          <span className="tt-enrolled-num">{idx + 1}</span>
+                          <SmartImage src={p.avatar} alt={p.name} initials={p.name} style={{ width: 36, height: 36, borderRadius: '50%', objectFit: 'cover', objectPosition: 'center top', flexShrink: 0 }} />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <strong>{p.name}</strong>
+                            <small>
+                              {getCategoryByPoints(p.points).name}
+                              {overqualified ? ' · ⚠ Nivel superior' : ''}
+                            </small>
+                          </div>
+                          <span className="tt-enrolled-pts">{Number(p.points || 0).toLocaleString('es-PE')}</span>
+                          {canEditSlot && (
+                            <div
+                              className="tt-enrolled-dir-actions"
+                              onClick={(e) => e.stopPropagation()}
                             >
-                              ✕
-                            </button>
+                              {activePro.visibility !== 'PRIVATE' && moveTargets.length > 0 && (
+                                <select
+                                  className="tt-move-cat-sel"
+                                  defaultValue=""
+                                  aria-label={`Mover a ${p.name} de categoría`}
+                                  onChange={(e) => {
+                                    const destId = e.target.value;
+                                    if (destId) {
+                                      handleDirectorMovePlayerCategory(p.id, activeCategoryObj.id, destId);
+                                      e.target.value = '';
+                                    }
+                                  }}
+                                >
+                                  <option value="">Mover…</option>
+                                  {moveTargets.map((tc) => (
+                                    <option key={tc.id} value={tc.id}>
+                                      → {tc.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                              <button
+                                type="button"
+                                className="tt-kick-mini-btn"
+                                title="Retirar de esta categoría"
+                                onClick={() => {
+                                  if (activePro.visibility === 'PRIVATE') {
+                                    handleKickPrivateParticipant(p.id);
+                                  } else {
+                                    handleDirectorRemovePlayerFromCategory(p.id, activeCategoryObj.id);
+                                  }
+                                }}
+                              >
+                                ✕
+                              </button>
+                            </div>
                           )}
-                      </div>
-                    ))}
+                          {isSelectedDirector && activeBracket.isDrawn && activeBracket.playedMatchesCount === 0 && (
+                            <div className="tt-enrolled-dir-actions" onClick={(e) => e.stopPropagation()}>
+                              {altReplaceTargetId === p.id ? (
+                                <>
+                                  <select
+                                    className="tt-move-cat-sel"
+                                    value={altReplaceNewId}
+                                    onChange={(e) => setAltReplaceNewId(e.target.value)}
+                                  >
+                                    <option value="">Suplente…</option>
+                                    {players
+                                      .filter((pl) => !pl.isTutorOnly && !(activeCategoryObj.participantsIds || []).includes(pl.id))
+                                      .map((pl) => (
+                                        <option key={pl.id} value={pl.id}>{pl.name}</option>
+                                      ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    className="tt-copy-chip"
+                                    disabled={!altReplaceNewId}
+                                    onClick={() => handleDirectorReplaceWithAlternate(p.id, altReplaceNewId)}
+                                  >
+                                    OK
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="tt-copy-chip"
+                                  title="Reemplazar por suplente sin desarmar el cuadro"
+                                  onClick={() => {
+                                    setAltReplaceTargetId(p.id);
+                                    setAltReplaceNewId('');
+                                  }}
+                                >
+                                  ALT
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -2179,8 +3651,18 @@ export default function TorneosView({
                   {(activePro.gallery || []).length > 0 ? (
                     <div className="tt-tn-gallery-rail">
                       {activePro.gallery.map((g, i) => (
-                        <figure key={i} className="tt-tn-gal-tile">
+                        <figure key={i} className="tt-tn-gal-tile" style={{ position: 'relative' }}>
                           <SmartImage src={g.url} alt={g.caption || 'Foto torneo'} style={{ width: '100%', height: 118, objectFit: 'cover', display: 'block' }} />
+                          {isSelectedDirector && (
+                            <button
+                              type="button"
+                              className="tt-gal-del-btn"
+                              aria-label="Eliminar foto"
+                              onClick={() => handleDeleteTournamentPhoto(i)}
+                            >
+                              ✕
+                            </button>
+                          )}
                         </figure>
                       ))}
                     </div>
@@ -2190,6 +3672,55 @@ export default function TorneosView({
                     </small>
                   )}
                 </div>
+
+                {tournamentLiveAndScheduled.scheduled.length > 0 && (
+                  <div className="tt-includes-box">
+                    <strong>📅 Orden de Juego Programado ({tournamentLiveAndScheduled.scheduled.length})</strong>
+                    <div className="tt-oop-list">
+                      {tournamentLiveAndScheduled.scheduled.map(({ match: sm, catLabel, catId }) => (
+                        <button
+                          key={sm.compositeKey}
+                          type="button"
+                          className="tt-oop-row"
+                          onClick={() => {
+                            setSelectedCategoryId(catId);
+                            setActiveMatchDetail(sm);
+                          }}
+                        >
+                          <span><b>{sm.scheduledDate} {sm.scheduledTime}</b> · {sm.court} ({catLabel})</span>
+                          <small>{sm.playerA?.name || 'TBD'} vs {sm.playerB?.name || 'TBD'}</small>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {isSelectedDirector && activePro.visibility !== 'PRIVATE' && (() => {
+                  const totalApprovedEntries = activePro.categories.reduce(
+                    (acc, c) => acc + (c.participantsIds || []).filter((id) => Boolean(playersMap[id])).length,
+                    0
+                  );
+                  const totalPendingEntries = activePro.categories.reduce(
+                    (acc, c) => acc + (c.pendingPaymentIds || []).filter((id) => Boolean(playersMap[id])).length,
+                    0
+                  );
+                  const collectedSoles = totalApprovedEntries * (Number(selectedTournament.entryFee) || 0);
+                  const pendingSoles = totalPendingEntries * (Number(selectedTournament.entryFee) || 0);
+                  return (
+                    <div className="tt-includes-box">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        <strong>💼 Tesorería del Torneo (Solo Organizador)</strong>
+                        <button type="button" className="tt-copy-chip" onClick={handleExportTournamentCsv}>
+                          ⬇ Excel (.csv)
+                        </button>
+                      </div>
+                      <small style={{ display: 'block', marginTop: 6, color: 'var(--tt-text-muted)' }}>
+                        Aprobados: <b>{totalApprovedEntries}</b> (<b>S/ {collectedSoles}</b>) · Por verificar:{' '}
+                        <b>{totalPendingEntries}</b> (S/ {pendingSoles})
+                      </small>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -2207,36 +3738,87 @@ export default function TorneosView({
               </div>
             )}
 
-            {selectedTournament.status !== 'FINISHED' && activePro.visibility !== 'PRIVATE' && (
-              <div className="tt-tmodal-foot">
-                {getUserTournamentStatus(selectedTournament) === 'ENROLLED' ? (
-                  <div className="tt-enrolled-pill" style={{ width: '100%', justifyContent: 'center' }}><TTIcon name="check" size={16} /> Ya estás inscrito en este torneo</div>
-                ) : getUserTournamentStatus(selectedTournament) === 'PENDING_PAYMENT' ? (
-                  <div className="tt-verifying-pill" style={{ width: '100%', justifyContent: 'center' }}><TTIcon name="clock" size={16} /> Pago en verificación</div>
-                ) : (
-                  <button
-                    type="button"
-                    className="tt-btn tt-btn-primary"
-                    style={{ width: '100%' }}
-                    onClick={() => {
-                      const target = selectedTournament;
-                      setSelectedTournamentId(null);
-                      handleOpenPaymentModal(target);
-                    }}
-                  >
-                    Inscribirme · S/ {selectedTournament.entryFee}.00
-                  </button>
-                )}
-              </div>
-            )}
+            {selectedTournament.status !== 'FINISHED' && activePro.visibility !== 'PRIVATE' && (() => {
+              const m1Status = getUserTournamentStatus(selectedTournament);
+              const eligibleMore = activePro.categories.some(
+                (c) => evaluateCategoryEligibility(c, currentUser, selectedTournament, playersMap).allowed
+              );
+              const isCalib = isPlayerCalibrating(currentUser);
+              const isClosedAll = !eligibleMore && !isCalib;
+              const isFullActiveCat =
+                !activeCategoryObj.drawLocked &&
+                activeBracket.enrolledPlayers.length >= Number(activeCategoryObj.drawSize || 16);
+              return (
+                <div className="tt-tmodal-foot" style={{ flexDirection: 'column', gap: 8 }}>
+                  {m1Status === 'ENROLLED' && !eligibleMore ? (
+                    <div className="tt-enrolled-pill" style={{ width: '100%', justifyContent: 'center' }}>
+                      <TTIcon name="check" size={16} /> Ya estás inscrito en este torneo
+                    </div>
+                  ) : m1Status === 'ENROLLED' && eligibleMore ? (
+                    <button
+                      type="button"
+                      className="tt-btn tt-btn-secondary"
+                      style={{ width: '100%' }}
+                      onClick={() => {
+                        const target = selectedTournament;
+                        setSelectedTournamentId(null);
+                        handleOpenPaymentModal(target);
+                      }}
+                    >
+                      + Inscribirme en otra categoría superior
+                    </button>
+                  ) : m1Status === 'PENDING_PAYMENT' ? (
+                    <div style={{ display: 'flex', gap: 8, width: '100%', flexWrap: 'wrap' }}>
+                      <div className="tt-verifying-pill" style={{ flex: 1, justifyContent: 'center' }}>
+                        <TTIcon name="clock" size={15} /> Pago en verificación
+                      </div>
+                      <button
+                        type="button"
+                        className="tt-btn tt-btn-ghost tt-btn-sm"
+                        onClick={() => handleCancelMyPendingRequest(selectedTournament)}
+                      >
+                        Cancelar solicitud
+                      </button>
+                    </div>
+                  ) : isFullActiveCat && currentUser && !(activeCategoryObj.waitlistIds || []).includes(currentUser.id) ? (
+                    <button
+                      type="button"
+                      className="tt-btn tt-btn-secondary"
+                      style={{ width: '100%' }}
+                      onClick={() => handleJoinCategoryWaitlist(activeCategoryObj.id)}
+                    >
+                      Anotarme en Lista de Espera ({activeCategoryObj.label})
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="tt-btn tt-btn-primary"
+                      style={{ width: '100%' }}
+                      disabled={isClosedAll}
+                      onClick={() => {
+                        const target = selectedTournament;
+                        setSelectedTournamentId(null);
+                        handleOpenPaymentModal(target);
+                      }}
+                    >
+                      {isClosedAll
+                        ? 'Inscripciones cerradas o sin cupo para tu categoría'
+                        : Number(selectedTournament.entryFee) === 0
+                        ? 'Inscribirme Gratis'
+                        : `Inscribirme · S/ ${selectedTournament.entryFee}.00`}
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
       </ModalPortal>
 
-      {/* MODAL 2: INSCRIPCIÓN MULTI-CATEGORÍA CON PAGO CONTROLADO POR ADMIN */}
+      {/* MODAL 2: INSCRIPCIÓN MULTI-CATEGORÍA (SINCRONIZADO REALTIME + GRATIS S/0 + CALIBRANDO) */}
       <ModalPortal
         isOpen={Boolean(paymentTournament)}
-        onClose={() => setPaymentTournament(null)}
+        onClose={() => setPaymentTournamentId(null)}
         title="Inscripción al Torneo"
         subtitle={paymentTournament?.name || ''}
         icon={<IconBadge name="trophy" variant="emerald" size={38} />}
@@ -2247,78 +3829,129 @@ export default function TorneosView({
           const payChan = payPro.paymentConfig || PAYMENT_CHANNELS;
           const catCount = Math.max(1, chosenCategoriesMulti.length);
           const totalAmount = (Number(paymentTournament.entryFee) || 0) * catCount;
+          const userCalibrating = isPlayerCalibrating(currentUser);
+          const calibPlayed = getPlayerCalibrationCount(currentUser);
+          const dirWhatsapp = payPro.commissionWhatsapp || APP_CONFIG.supportWhatsApp;
+
+          if (userCalibrating) {
+            const leftPj = Math.max(1, CALIBRATION_MIN_MATCHES - calibPlayed);
+            return (
+              <div className="tt-pay-modal-stack">
+                <div className="tt-tmd-director-alert">
+                  <strong>⚠ Aún estás calibrando tu categoría ({calibPlayed}/{CALIBRATION_MIN_MATCHES} partidos)</strong>
+                  <small>
+                    Para mantener cuadros justos sin desniveles, la auto-inscripción se activa al
+                    completar tus {CALIBRATION_MIN_MATCHES} partidos oficiales. Te faltan {leftPj} partido{leftPj === 1 ? '' : 's'}.
+                  </small>
+                </div>
+                <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--tt-text-muted)', lineHeight: 1.45 }}>
+                  Si ya juegas en club y el Director conoce tu nivel, puedes pedirle un <b>pase directo en mesa</b> por WhatsApp para que te ubique en tu categoría real:
+                </p>
+                <a
+                  href={buildWhatsappLink(
+                    dirWhatsapp,
+                    `Hola Director de ${paymentTournament.name}, soy ${currentUser?.name} (${currentUser?.clubName || 'Huancayo'}). Aún tengo ${calibPlayed}/${CALIBRATION_MIN_MATCHES} partidos en la app y quisiera solicitar pase manual para inscribirme en mi categoría real.`
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="tt-btn tt-btn-primary"
+                  style={{ width: '100%' }}
+                >
+                  <TTIcon name="whatsapp" size={18} /> Pedir Pase al Director por WhatsApp
+                </a>
+                <button
+                  type="button"
+                  className="tt-btn tt-btn-ghost"
+                  style={{ width: '100%' }}
+                  onClick={() => setPaymentTournamentId(null)}
+                >
+                  Entendido · Completar mis partidos
+                </button>
+              </div>
+            );
+          }
+
           return (
             <div className="tt-pay-modal-stack">
               <div className="tt-pay-hero-box">
                 <div>
                   <span>
-                    CUOTA {catCount > 1 ? `(${catCount} CATEGORÍAS)` : 'DE INSCRIPCIÓN'}
+                    {totalAmount === 0
+                      ? 'INSCRIPCIÓN GRATUITA'
+                      : `CUOTA ${catCount > 1 ? `(${catCount} CATEGORÍAS)` : 'DE INSCRIPCIÓN'}`}
                   </span>
-                  <strong>S/ {totalAmount}.00</strong>
+                  <strong>{totalAmount === 0 ? 'GRATIS · S/ 0' : `S/ ${totalAmount}.00`}</strong>
                 </div>
                 <span className={`tt-pay-balls-tag ${paymentTournament.includesBalls ? 'is-yes' : ''}`}>
                   {paymentTournament.includesBalls ? 'Con pelotas nuevas' : 'Sin pelotas'}
                 </span>
               </div>
 
-              {payPro.categories.length > 1 ? (
-                <div className="tt-pay-field">
-                  <label>Elige tu(s) categoría(s) — puedes marcar más de una</label>
-                  <div className="tt-tmd-cats-wrap">
-                    {payPro.categories.map((c) => {
-                      const realCount = (c.participantsIds || []).filter((id) => Boolean(playersMap[id])).length;
-                      const free = Math.max(0, (Number(c.drawSize) || 16) - realCount);
-                      const checked = chosenCategoriesMulti.includes(c.id);
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          disabled={free === 0}
-                          className={`tt-tmd-cat-chip ${checked ? 'is-on' : ''}`}
-                          onClick={() => {
-                            setChosenCategoriesMulti((prev) =>
-                              prev.includes(c.id)
-                                ? prev.length > 1
-                                  ? prev.filter((x) => x !== c.id)
-                                  : prev
-                                : [...prev, c.id]
-                            );
-                          }}
-                        >
-                          {c.label} ({free} libre{free === 1 ? '' : 's'})
-                        </button>
-                      );
-                    })}
-                  </div>
+              <div className="tt-pay-field">
+                <label>
+                  Elige tu(s) categoría(s) · Tu nivel:{' '}
+                  <b>{currentUser ? `${getCategoryByPoints(currentUser.points).name} (${Number(currentUser.points || 0).toLocaleString('es-PE')} pts)` : ''}</b>
+                </label>
+                <small className="tt-elig-rule-note">
+                  Puedes jugar tu categoría o subir a una superior. Las categorías inferiores a tu ranking o ya sorteadas están bloqueadas.
+                </small>
+                <div className="tt-tmd-cats-wrap">
+                  {payPro.categories.map((c) => {
+                    const elig = evaluateCategoryEligibility(c, currentUser, paymentTournament, playersMap);
+                    const checked = elig.allowed && chosenCategoriesMulti.includes(c.id);
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        disabled={!elig.allowed}
+                        className={`tt-tmd-cat-chip ${checked ? 'is-on' : ''} ${!elig.allowed ? 'is-blocked' : ''}`}
+                        onClick={() => {
+                          if (!elig.allowed) return;
+                          setChosenCategoriesMulti((prev) =>
+                            prev.includes(c.id)
+                              ? prev.length > 1
+                                ? prev.filter((x) => x !== c.id)
+                                : prev
+                              : [...prev, c.id]
+                          );
+                        }}
+                      >
+                        {!elig.allowed ? '🔒 ' : ''}
+                        {c.label}{' '}
+                        {!elig.allowed
+                          ? `(${elig.reason})`
+                          : elig.isPlayUp
+                          ? `(${elig.spotsLeft} libre${elig.spotsLeft === 1 ? '' : 's'} · Subir)`
+                          : `(${elig.spotsLeft} libre${elig.spotsLeft === 1 ? '' : 's'})`}
+                      </button>
+                    );
+                  })}
                 </div>
-              ) : (
-                <div className="tt-pay-field">
-                  <label htmlFor="tt-pay-cat">Categoría</label>
-                  <select id="tt-pay-cat" className="tt-pay-select" value={chosenCategory} onChange={(e) => setChosenCategory(e.target.value)}>
-                    {CATEGORIES_SCALE.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
-                    <option value="Damas">Damas</option>
-                    <option value="+40 Senior">+40 Senior</option>
-                  </select>
+              </div>
+
+              {totalAmount > 0 && (
+                <div className="tt-pay-channels-box">
+                  <span className="tt-pay-channels-title">MEDIOS DE PAGO OFICIALES</span>
+                  <p className="tt-pay-holder">Titular: {payChan.holder || PAYMENT_CHANNELS.holder}</p>
+                  <div className="tt-pay-row">
+                    <div><small>Yape / Plin</small><strong>{payChan.yapePlin || PAYMENT_CHANNELS.yapePlin}</strong></div>
+                    <button type="button" className="tt-copy-chip" onClick={() => handleCopyText(payChan.yapePlin || PAYMENT_CHANNELS.yapePlin, 'Yape / Plin')}>Copiar</button>
+                  </div>
+                  {payChan.bankAccount && payChan.bankAccount !== payChan.yapePlin && (
+                    <div className="tt-pay-row">
+                      <div><small>{payChan.bankName || PAYMENT_CHANNELS.bankName}</small><strong>{payChan.bankAccount}</strong></div>
+                      <button type="button" className="tt-copy-chip" onClick={() => handleCopyText(payChan.bankAccount, 'Cuenta')}>Copiar</button>
+                    </div>
+                  )}
                 </div>
               )}
 
-              <div className="tt-pay-channels-box">
-                <span className="tt-pay-channels-title">MEDIOS DE PAGO OFICIALES</span>
-                <p className="tt-pay-holder">Titular: {payChan.holder || PAYMENT_CHANNELS.holder}</p>
-                <div className="tt-pay-row">
-                  <div><small>Yape / Plin</small><strong>{payChan.yapePlin || PAYMENT_CHANNELS.yapePlin}</strong></div>
-                  <button type="button" className="tt-copy-chip" onClick={() => handleCopyText(payChan.yapePlin || PAYMENT_CHANNELS.yapePlin, 'Yape / Plin')}>Copiar</button>
-                </div>
-                {payChan.bankAccount && payChan.bankAccount !== payChan.yapePlin && (
-                  <div className="tt-pay-row">
-                    <div><small>{payChan.bankName || PAYMENT_CHANNELS.bankName}</small><strong>{payChan.bankAccount}</strong></div>
-                    <button type="button" className="tt-copy-chip" onClick={() => handleCopyText(payChan.bankAccount, 'Cuenta')}>Copiar</button>
-                  </div>
-                )}
-              </div>
-
               <button type="button" className="tt-btn tt-btn-primary" style={{ width: '100%' }} onClick={handleSendPaymentVoucher}>
-                <TTIcon name="whatsapp" size={18} /> Enviar Constancia por WhatsApp
+                {totalAmount === 0 ? (
+                  'Confirmar Inscripción Gratuita'
+                ) : (
+                  <><TTIcon name="whatsapp" size={18} /> Enviar Constancia por WhatsApp</>
+                )}
               </button>
             </div>
           );
@@ -2330,6 +3963,7 @@ export default function TorneosView({
         match={liveActiveMatchDetail}
         tournament={selectedTournament}
         categoryLabel={activeCategoryObj?.label || ''}
+        categoryFormat={activeCategoryObj?.matchFormat || ''}
         players={players}
         currentUser={currentUser}
         isDirector={isSelectedDirector}
@@ -2348,6 +3982,7 @@ export default function TorneosView({
         currentUser={currentUser}
         clubs={clubs}
         existingPrivateCount={myCreatedActivePrivateCount}
+        existingRoomCodes={privateTournaments.map((pt) => getTournamentProConfig(pt).accessCode).filter(Boolean)}
         onCreateRoom={(room) => {
           persistTournamentUpdate(room);
           triggerHaptic('success');
@@ -2362,13 +3997,19 @@ export default function TorneosView({
         onNotify={onNotify}
       />
 
-      {/* MODAL 5: PUBLICADOR ADMIN DE CAMPEONATO OFICIAL + POP-UP AUTOMÁTICO */}
+      {/* MODAL 5: ASISTENTE 3 PASOS ADMIN (PUBLICAR / EDITAR / DUPLICAR + CALCULADORA COSTOS) */}
       <AdminPublishTournamentModal
         isOpen={publishOfficialOpen}
-        onClose={() => setPublishOfficialOpen(false)}
+        onClose={() => {
+          setPublishOfficialOpen(false);
+          setEditingTournamentObj(null);
+          setDuplicateTournamentObj(null);
+        }}
         clubs={clubs}
         players={players}
-        onPublish={(newT, launchPopup) => {
+        editingTournament={editingTournamentObj}
+        duplicateFrom={duplicateTournamentObj}
+        onPublish={(newT, launchPopup, isEdit) => {
           persistTournamentUpdate(newT);
           if (launchPopup && onSaveEventAnnouncement) {
             onSaveEventAnnouncement({
@@ -3416,7 +5057,239 @@ export default function TorneosView({
           color: #92400E;
         }
 
+        /* CUPOS POR CATEGORÍA EN TARJETA + SORTEO INDEPENDIENTE + ELEGIBILIDAD */
+        .tt-card-cats-mini-rail {
+          display: flex;
+          gap: 5px;
+          overflow-x: auto;
+          padding-top: 3px;
+          scrollbar-width: none;
+        }
+        .tt-card-cats-mini-rail::-webkit-scrollbar { display: none; }
+        .tt-card-cat-mini {
+          flex-shrink: 0;
+          padding: 4px 8px;
+          border-radius: 9px;
+          background: var(--tt-surface-2);
+          border: 1px solid var(--tt-border);
+          color: var(--tt-text-secondary);
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          font-size: 0.65rem;
+          cursor: pointer;
+        }
+        .tt-card-cat-mini b { font-weight: 900; color: var(--tt-text); }
+        .tt-card-cat-mini span { opacity: 0.82; font-weight: 700; }
+        .tt-card-cat-mini.is-primary {
+          border-color: rgba(0, 220, 125, 0.55);
+          background: rgba(0, 220, 125, 0.12);
+        }
+        .tt-card-cat-mini.is-mine {
+          border-color: #00DC7D;
+          background: rgba(0, 220, 125, 0.22);
+          color: var(--tt-emerald-text);
+        }
+        .tt-card-cat-mini.is-drawn {
+          border-color: rgba(229, 193, 108, 0.55);
+          color: #E5C16C;
+        }
+        .tt-torneos-view.is-light .tt-card-cat-mini.is-drawn { color: #8A5D10; }
+        .tt-card-cat-mini.is-locked { opacity: 0.52; }
+        .tt-card-cat-mini.is-closed { opacity: 0.65; }
+
+        .tt-await-draw-card {
+          padding: 16px 14px;
+          border-radius: 18px;
+          background: var(--tt-surface-2);
+          border: 1.5px dashed rgba(0, 220, 125, 0.42);
+          display: flex;
+          flex-direction: column;
+          gap: 7px;
+        }
+        .tt-await-kicker {
+          font-size: 0.6rem;
+          font-weight: 900;
+          letter-spacing: 0.09em;
+          color: var(--tt-emerald-text);
+        }
+        .tt-await-draw-card strong { font-size: 0.92rem; }
+        .tt-await-draw-card p {
+          margin: 0;
+          font-size: 0.76rem;
+          line-height: 1.44;
+          color: var(--tt-text-muted);
+        }
+        .tt-await-actions {
+          display: flex;
+          gap: 8px;
+          flex-wrap: wrap;
+          margin-top: 4px;
+        }
+
+        .tt-cat-champ-banner {
+          padding: 11px 13px;
+          border-radius: 15px;
+          background: linear-gradient(135deg, rgba(229, 193, 108, 0.22) 0%, #240A42 100%);
+          border: 1.5px solid rgba(229, 193, 108, 0.62);
+          color: #FAF9F5;
+          display: flex;
+          align-items: center;
+          gap: 10px;
+        }
+        .tt-cat-champ-banner small {
+          display: block;
+          font-size: 0.58rem;
+          font-weight: 900;
+          letter-spacing: 0.08em;
+          color: #F4DA92;
+        }
+        .tt-cat-champ-banner strong { font-size: 0.94rem; }
+
+        .tt-director-bar-box.is-draw-panel {
+          flex-direction: column;
+          align-items: stretch;
+          gap: 9px;
+        }
+        .tt-draw-controls-row {
+          display: flex;
+          gap: 7px;
+          flex-wrap: wrap;
+          align-items: center;
+        }
+        .tt-draw-method-sel {
+          flex: 1;
+          min-width: 185px;
+          min-height: 38px;
+          font-size: 0.78rem;
+        }
+        .tt-enrolled-row.is-overqualified {
+          border-color: rgba(248, 113, 113, 0.55);
+          background: rgba(239, 68, 68, 0.08);
+        }
+        .tt-enrolled-dir-actions {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          flex-shrink: 0;
+        }
+        .tt-move-cat-sel {
+          height: 28px;
+          padding: 0 6px;
+          border-radius: 8px;
+          background: var(--tt-surface);
+          border: 1px solid var(--tt-border-medium);
+          color: var(--tt-text);
+          font-size: 0.68rem;
+          font-weight: 800;
+        }
+        .tt-elig-rule-note {
+          display: block;
+          font-size: 0.7rem;
+          line-height: 1.38;
+          color: var(--tt-text-muted);
+          margin-top: -2px;
+        }
+        .tt-tmd-cat-chip.is-blocked {
+          opacity: 0.48;
+          cursor: not-allowed;
+          text-decoration: line-through;
+        }
+
         html[data-tier='lite'] .tt-flip-card, html[data-tier='lite'] .tt-tcard, html[data-tier='lite'] .tt-hof-card { animation: none !important; }
+
+        /* === NUEVOS ESTILOS TORNEOS PRO V3 (R32, GRUPOS, WIZARD, CALCULADORA Y MODO CLARO) === */
+        .tt-season-closed-pill {
+          padding: 10px 14px;
+          border-radius: 14px;
+          background: rgba(229, 193, 108, 0.16);
+          border: 1px solid rgba(229, 193, 108, 0.45);
+          color: #F3DC9B;
+          font-size: 0.78rem;
+          font-weight: 800;
+          text-align: center;
+        }
+        .tt-m1-top-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+        .tt-copy-chip.is-danger-chip {
+          background: rgba(239, 68, 68, 0.16);
+          border-color: rgba(248, 113, 113, 0.45);
+          color: #FCA5A5;
+        }
+        .tt-live-now-rail { display: flex; gap: 7px; overflow-x: auto; padding: 2px 0; scrollbar-width: none; }
+        .tt-live-now-rail::-webkit-scrollbar { display: none; }
+        .tt-live-now-chip {
+          flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px;
+          padding: 7px 11px; border-radius: 999px;
+          background: rgba(0, 220, 125, 0.16); border: 1px solid rgba(0, 220, 125, 0.5);
+          color: #FAF9F5; font-size: 0.7rem; font-weight: 700; cursor: pointer;
+        }
+        .tt-live-dot-pulse { width: 8px; height: 8px; border-radius: 50%; background: #00DC7D; box-shadow: 0 0 8px #00DC7D; }
+        .tt-ptree-wrap { display: flex; flex-direction: column; gap: 8px; }
+        .tt-ptree-jump-bar { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+        .tt-ptree-jump-bar::-webkit-scrollbar { display: none; }
+        .tt-ptree-jump-chip {
+          flex-shrink: 0; padding: 6px 12px; border-radius: 999px;
+          background: rgba(255, 255, 255, 0.08); border: 1px solid var(--tt-border);
+          color: var(--tt-text); font-size: 0.72rem; font-weight: 800; cursor: pointer;
+        }
+        .tt-ptree-jump-chip.is-on { background: #00DC7D; border-color: #00DC7D; color: #140324; }
+        .tt-ptree-jump-chip.is-final.is-on { background: #E5C16C; border-color: #E5C16C; color: #1A1002; }
+        .tt-ptree-col-body.is-top-align { justify-content: flex-start; gap: 10px; }
+        .tt-ptree-match.is-my-match { border-color: #00DC7D !important; box-shadow: 0 0 0 2px rgba(0, 220, 125, 0.25); }
+        .tt-ptree-match.is-static { cursor: default; opacity: 0.74; }
+        .tt-bracket-search-row { display: flex; gap: 7px; align-items: center; }
+        .tt-bsearch-input { flex: 1; min-height: 36px !important; font-size: 0.78rem !important; padding: 6px 11px !important; }
+        .tt-group-tables-stack { display: flex; flex-direction: column; gap: 10px; margin-bottom: 6px; }
+        .tt-group-table-card {
+          padding: 12px; border-radius: 16px; background: rgba(255, 255, 255, 0.04);
+          border: 1px solid var(--tt-border); display: flex; flex-direction: column; gap: 7px;
+        }
+        .tt-group-table-card > strong { font-size: 0.8rem; color: #E5C16C; }
+        .tt-gt-rows { display: flex; flex-direction: column; gap: 5px; }
+        .tt-gt-row {
+          display: grid; grid-template-columns: 28px 1fr auto auto; align-items: center;
+          gap: 8px; padding: 7px 9px; border-radius: 10px; background: rgba(255, 255, 255, 0.04); font-size: 0.74rem;
+        }
+        .tt-gt-row.is-qual { border-left: 3px solid #00DC7D; }
+        .tt-draw-preview-box {
+          margin-top: 8px; padding: 11px; border-radius: 14px;
+          background: rgba(0, 220, 125, 0.1); border: 1.5px dashed rgba(0, 220, 125, 0.5);
+          display: flex; flex-direction: column; gap: 4px; font-size: 0.74rem;
+        }
+        .tt-manual-enroll-row { display: flex; gap: 7px; margin-top: 8px; align-items: center; }
+        .tt-gal-del-btn {
+          position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border-radius: 50%;
+          border: none; background: rgba(15, 2, 26, 0.86); color: #FCA5A5; font-size: 0.72rem; font-weight: 900; cursor: pointer;
+        }
+        .tt-oop-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+        .tt-oop-row {
+          width: 100%; text-align: left; padding: 9px 11px; border-radius: 11px;
+          background: rgba(255, 255, 255, 0.05); border: 1px solid var(--tt-border);
+          color: var(--tt-text); display: flex; flex-direction: column; gap: 2px; font-size: 0.73rem; cursor: pointer;
+        }
+        .tt-wiz-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+        .tt-wiz-step {
+          padding: 8px 6px; border-radius: 11px; border: 1px solid var(--tt-border);
+          background: rgba(255, 255, 255, 0.05); color: var(--tt-text-muted); font-size: 0.72rem; font-weight: 800; cursor: pointer;
+        }
+        .tt-wiz-step.is-on { background: #00DC7D; border-color: #00DC7D; color: #140324; }
+        .tt-wiz-step.is-done { border-color: rgba(0, 220, 125, 0.5); color: #00DC7D; }
+        .tt-banner-preview-box {
+          display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 14px;
+          border: 1px solid var(--tt-border); background: rgba(255, 255, 255, 0.04);
+        }
+        .tt-calc-result-box { padding: 11px; border-radius: 13px; display: flex; flex-direction: column; gap: 4px; font-size: 0.74rem; }
+        .tt-calc-result-box.is-ok { background: rgba(0, 220, 125, 0.12); border: 1px solid rgba(0, 220, 125, 0.45); }
+        .tt-calc-result-box.is-loss { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(248, 113, 113, 0.55); color: #FCA5A5; }
+        .tt-quick-set-row { display: flex; align-items: center; gap: 8px; font-size: 0.75rem; }
+        .tt-quick-set-row label { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+        .tt-qset-num { text-align: center; font-weight: 900; min-height: 38px !important; }
+        .tt-quick-preview-line { padding: 8px 10px; border-radius: 10px; background: rgba(0, 220, 125, 0.12); font-size: 0.75rem; }
+        .tt-torneos-view.is-light .tt-tmd-kicker,
+        .tt-torneos-view.is-light .tt-await-kicker { color: #007A45; }
+        .tt-torneos-view.is-light .tt-copy-chip.is-danger-chip { background: #FEE2E2; border-color: #FCA5A5; color: #B91C1C; }
+        .tt-torneos-view.is-light .tt-live-now-chip { background: #ECFDF5; color: #065F46; }
+        .tt-torneos-view.is-light .tt-season-closed-pill { background: #FEF3C7; color: #92400E; }
       `}</style>
     </section>
   );
