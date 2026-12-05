@@ -16,6 +16,7 @@ import {
 import { AdminSponsorsManager } from '../components/SponsorPlacements';
 import { AdminRafflesManager } from '../components/RafflesHub';
 import AdminDisputesPanel from '../components/AdminDisputesPanel';
+import { getTournamentProConfig, isPrivateTournament } from '../components/TorneosProParts';
 import {
   computeMonthlyActivityStatus,
   getPeruDateParts,
@@ -278,7 +279,7 @@ function downloadExcelCsv(filename, headers, rows) {
 
 /* ==========================================================================
    COMPONENTE PRINCIPAL: AdminSuiteModal
-   (PIN SERVIDOR + CENTRO DISPUTAS HUMANO + CENTRO AUTH + SPONSORS + 3D)
+   (PIN SERVIDOR + PAGOS POR CATEGORÍA + PRO SHOP ORDERS + RECLAMACIONES CLOUD)
    ========================================================================== */
 export default function AdminSuiteModal({
   isOpen = false,
@@ -294,7 +295,10 @@ export default function AdminSuiteModal({
   pauseRequests = [],
   inactivityAppliedMonths = {},
   cashbackClaims = [],
+  proShopOrders = [],
   onAdminResolveCashbackClaim,
+  onAdminResolveProShopOrder,
+  onAdminToggleComplaintStatus,
   onAdminRespondPauseRequest,
   onAdminApplyMonthlyInactivity,
   onUnlockAdminSession,
@@ -304,7 +308,8 @@ export default function AdminSuiteModal({
   onAdminPurgeDemoPlayers,
   onAdminApproveVip,
   onAdminApproveTournamentPayment,
-  onAdminCreateTournament,
+  onAdminRejectTournamentPayment,
+  onOpenOfficialTournamentCreator,
   onAdminCloseSeason,
   onAdminResetFloorPoints,
   onAdminResolveDispute,
@@ -354,17 +359,9 @@ export default function AdminSuiteModal({
   const [pauseBusyId, setPauseBusyId] = useState(null);
   const [cashbackBusyId, setCashbackBusyId] = useState(null);
   const [cashbackGemsDraft, setCashbackGemsDraft] = useState({});
+  const [orderBusyId, setOrderBusyId] = useState(null);
 
   const [r2Stats, setR2Stats] = useState({ loading: false, error: '', data: null });
-
-  const [showNewTourney, setShowNewTourney] = useState(false);
-  const [ntName, setNtName] = useState('');
-  const [ntClubId, setNtClubId] = useState(clubs?.[0]?.id || 'club-country');
-  const [ntDate, setNtDate] = useState('10 – 19 ENE');
-  const [ntDrawSize, setNtDrawSize] = useState(16);
-  const [ntFee, setNtFee] = useState(45);
-  const [ntIncludesBalls, setNtIncludesBalls] = useState(true);
-  const [ntHasConsolation, setNtHasConsolation] = useState(true);
 
   const [disabledClubIds, setDisabledClubIds] = useState([]);
   const [sponsors, setSponsors] = useState(() => {
@@ -572,12 +569,56 @@ export default function AdminSuiteModal({
     [cashbackClaims]
   );
 
+  const pendingProShopOrders = useMemo(
+    () => (proShopOrders || []).filter((o) => o && o.status !== 'DELIVERED'),
+    [proShopOrders]
+  );
+
+  // Cola de pagos de Torneos Oficiales discriminada POR CATEGORÍA (Aprobar / Rechazar individual)
   const pendingTournamentRequests = useMemo(() => {
     const rows = [];
     (tournaments || []).forEach((t) => {
+      if (isPrivateTournament(t)) return;
+      const pro = getTournamentProConfig(t, playersMap);
+      const seenKeys = new Set();
+
+      (pro.categories || []).forEach((cat) => {
+        (cat.pendingPaymentIds || []).forEach((pid) => {
+          const pl = playersMap[pid];
+          if (!pl) return;
+          const k = `${t.id}__${cat.id}__${pid}`;
+          if (seenKeys.has(k)) return;
+          seenKeys.add(k);
+          rows.push({
+            key: k,
+            tournament: t,
+            player: pl,
+            categoryId: cat.id,
+            categoryLabel: cat.label,
+            fee: Number(cat.entryFee ?? t.entryFee) || 0,
+          });
+        });
+      });
+
+      // Respaldo para solicitudes legacy sin categoría específica
       (t.pendingPaymentIds || []).forEach((pid) => {
         const pl = playersMap[pid];
-        if (pl) rows.push({ tournament: t, player: pl });
+        if (!pl) return;
+        const alreadyInCat = (pro.categories || []).some((c) =>
+          (c.pendingPaymentIds || []).includes(pid)
+        );
+        if (alreadyInCat) return;
+        const k = `${t.id}__legacy__${pid}`;
+        if (seenKeys.has(k)) return;
+        seenKeys.add(k);
+        rows.push({
+          key: k,
+          tournament: t,
+          player: pl,
+          categoryId: null,
+          categoryLabel: t.categoryLabel || 'General',
+          fee: Number(t.entryFee) || 0,
+        });
       });
     });
     return rows;
@@ -670,7 +711,7 @@ export default function AdminSuiteModal({
 
   const allComplaints = useMemo(() => {
     const map = new Map();
-    [...(complaints || []), ...(localComplaints || [])].forEach((c) => {
+    [...(localComplaints || []), ...(complaints || [])].forEach((c) => {
       if (c?.code) map.set(c.code, c);
     });
     return Array.from(map.values());
@@ -1096,50 +1137,6 @@ export default function AdminSuiteModal({
     }
   };
 
-  const handleCreateCustomTournament = (e) => {
-    e.preventDefault();
-    if (ntName.trim().length < 4) return;
-    const clubObj = (clubs || []).find((c) => c.id === ntClubId);
-    const created = {
-      id: `torneo-${Date.now()}`,
-      name: ntName.trim(),
-      shortName: ntName.trim().slice(0, 26),
-      clubId: clubObj?.id || 'club-country',
-      clubName: clubObj?.name || 'Sede Oficial',
-      surface: 'Arcilla',
-      status: 'OPEN',
-      dateLabel: ntDate.trim() || 'PRÓXIMA FECHA',
-      categoryLabel: 'Abierto por Categorías',
-      drawSize: Number(ntDrawSize) === 8 ? 8 : 16,
-      minPlayersForDraw: Number(ntDrawSize) === 8 ? 6 : 8,
-      entryFee: Number(ntFee) || 40,
-      includesBalls: ntIncludesBalls,
-      includesItems: [
-        ntIncludesBalls ? 'Pelotas presurizadas nuevas incluidas' : 'Pelotas por acuerdo en cancha',
-        ntHasConsolation ? 'Incluye Ronda Consuelo (Copa de Plata)' : 'Eliminación directa oficial',
-        'Registro de puntos en Ranking Oficial TOTAL TENIS',
-      ],
-      hasConsolation: ntHasConsolation,
-      banner: ASSETS.torneoApertura,
-      prizes: {
-        trophy: 'Trofeo Oficial de Campeón + Medalla Finalista',
-        cash: `Bolsa según inscritos (cuota S/ ${ntFee})`,
-        proShop: 'Vales Pro Shop Oficial',
-        points: '+180 pts Oficiales al Campeón',
-        gems: '+250 💎 Campeón · +120 💎 Finalista',
-      },
-      participantsIds: [],
-      pendingPaymentIds: [],
-      bracketResults: {},
-    };
-
-    if (onAdminCreateTournament) onAdminCreateTournament(created);
-    setNtName('');
-    setShowNewTourney(false);
-    triggerHaptic('success');
-    if (onNotify) onNotify(`Torneo "${created.name}" publicado.`, 'success');
-  };
-
   const handleExportPlayersExcel = () => {
     triggerHaptic('success');
     downloadExcelCsv(
@@ -1311,6 +1308,8 @@ export default function AdminSuiteModal({
                     ? pendingVipPlayers.length + pendingTournamentRequests.length + pendingCashbackClaims.length
                     : tab.id === 'temporadas'
                     ? pendingPauseRequests.length
+                    : tab.id === 'clubshop'
+                    ? pendingProShopOrders.length
                     : 0;
                 return (
                   <button
@@ -1343,31 +1342,60 @@ export default function AdminSuiteModal({
             {activeTab === 'pagos' && (
               <div className="tt-adm-stack">
                 <div className="tt-adm-panel">
-                  <span className="tt-adm-kicker">INSCRIPCIONES A TORNEOS (EN VERIFICACIÓN)</span>
+                  <span className="tt-adm-kicker">
+                    INSCRIPCIONES A TORNEOS POR CATEGORÍA ({pendingTournamentRequests.length})
+                  </span>
                   {pendingTournamentRequests.length === 0 ? (
                     <p className="tt-adm-empty">No hay constancias de torneos pendientes.</p>
                   ) : (
                     <div className="tt-adm-list">
-                      {pendingTournamentRequests.map(({ tournament, player }) => (
-                        <div key={`${tournament.id}-${player.id}`} className="tt-adm-row">
+                      {pendingTournamentRequests.map((item) => (
+                        <div key={item.key} className="tt-adm-row">
                           <div style={{ flex: 1, minWidth: 0 }}>
-                            <strong>{player.name}</strong>
+                            <strong>{item.player.name}</strong>
                             <small>
-                              {tournament.name} · Cuota S/ {tournament.entryFee}
+                              {item.tournament.name} · <b>{item.categoryLabel}</b> ·{' '}
+                              {item.fee === 0 ? 'GRATIS' : `S/ ${item.fee}`}
+                            </small>
+                            <small>
+                              Nivel: {getCategoryByPoints(item.player.points).name} (
+                              {Number(item.player.points || 0).toLocaleString('es-PE')} pts)
                             </small>
                           </div>
-                          <button
-                            type="button"
-                            className="tt-adm-btn-emerald is-sm"
-                            onClick={() => {
-                              triggerHaptic('success');
-                              if (onAdminApproveTournamentPayment) {
-                                onAdminApproveTournamentPayment(tournament.id, player.id);
-                              }
-                            }}
-                          >
-                            Aprobar
-                          </button>
+                          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="tt-adm-btn-emerald is-sm"
+                              onClick={() => {
+                                triggerHaptic('success');
+                                if (onAdminApproveTournamentPayment) {
+                                  onAdminApproveTournamentPayment(
+                                    item.tournament.id,
+                                    item.player.id,
+                                    item.categoryId
+                                  );
+                                }
+                              }}
+                            >
+                              Aprobar
+                            </button>
+                            {onAdminRejectTournamentPayment && (
+                              <button
+                                type="button"
+                                className="tt-adm-chip is-danger"
+                                onClick={() => {
+                                  triggerHaptic('medium');
+                                  onAdminRejectTournamentPayment(
+                                    item.tournament.id,
+                                    item.player.id,
+                                    item.categoryId
+                                  );
+                                }}
+                              >
+                                Rechazar
+                              </button>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -2288,97 +2316,41 @@ export default function AdminSuiteModal({
                   </div>
                 </div>
 
-                <div className="tt-adm-panel">
+                {/* CREADOR UNIFICADO DE CAMPEONATOS (PUENTE AL ASISTENTE OFICIAL DE 3 PASOS) */}
+                <div className="tt-adm-panel is-highlight">
                   <div
                     style={{
                       display: 'flex',
                       justifyContent: 'space-between',
                       alignItems: 'center',
-                      gap: 8,
+                      gap: 10,
+                      flexWrap: 'wrap',
                     }}
                   >
-                    <span className="tt-adm-kicker" style={{ margin: 0 }}>
-                      CREAR TORNEO OFICIAL
-                    </span>
+                    <div style={{ flex: 1, minWidth: 190 }}>
+                      <span className="tt-adm-kicker" style={{ margin: 0 }}>
+                        CAMPEONATOS OFICIALES · ASISTENTE 3 PASOS
+                      </span>
+                      <p className="tt-adm-subcopy" style={{ marginTop: 4 }}>
+                        Unificamos el creador en la pestaña <b>Torneos</b> (multi-categoría 4/8/16/32,
+                        calculadora privada de costos, pagos, premios y Pop-up automático).
+                      </p>
+                    </div>
                     <button
                       type="button"
                       className="tt-adm-btn-emerald is-sm"
-                      onClick={() => setShowNewTourney((v) => !v)}
+                      onClick={() => {
+                        triggerHaptic('medium');
+                        if (onOpenOfficialTournamentCreator) {
+                          onOpenOfficialTournamentCreator();
+                        } else if (onClose) {
+                          onClose();
+                        }
+                      }}
                     >
-                      {showNewTourney ? 'Cerrar' : '+ Nuevo Torneo'}
+                      Ir a Torneos →
                     </button>
                   </div>
-
-                  {showNewTourney && (
-                    <form
-                      onSubmit={handleCreateCustomTournament}
-                      className="tt-adm-form-stack"
-                      style={{ marginTop: 10 }}
-                    >
-                      <input
-                        className="tt-adm-input"
-                        value={ntName}
-                        onChange={(e) => setNtName(e.target.value)}
-                        placeholder="Nombre del torneo"
-                        required
-                      />
-                      <div className="tt-adm-grid-2">
-                        <select
-                          className="tt-adm-input"
-                          value={ntClubId}
-                          onChange={(e) => setNtClubId(e.target.value)}
-                        >
-                          {(clubs || []).map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.shortName}
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          className="tt-adm-input"
-                          value={ntDate}
-                          onChange={(e) => setNtDate(e.target.value)}
-                          placeholder="Fechas (ej. 10 – 19 ENE)"
-                        />
-                      </div>
-                      <div className="tt-adm-grid-2">
-                        <select
-                          className="tt-adm-input"
-                          value={ntDrawSize}
-                          onChange={(e) => setNtDrawSize(Number(e.target.value))}
-                        >
-                          <option value={16}>Cuadro 16 (Octavos)</option>
-                          <option value={8}>Cuadro 8 (Cuartos)</option>
-                        </select>
-                        <input
-                          type="number"
-                          className="tt-adm-input"
-                          value={ntFee}
-                          onChange={(e) => setNtFee(Number(e.target.value))}
-                          placeholder="Cuota S/"
-                        />
-                      </div>
-                      <div className="tt-adm-grid-2">
-                        <button
-                          type="button"
-                          className={`tt-adm-chip ${ntIncludesBalls ? 'is-emerald' : ''}`}
-                          onClick={() => setNtIncludesBalls((v) => !v)}
-                        >
-                          {ntIncludesBalls ? '✓ Con pelotas' : 'Sin pelotas'}
-                        </button>
-                        <button
-                          type="button"
-                          className={`tt-adm-chip ${ntHasConsolation ? 'is-emerald' : ''}`}
-                          onClick={() => setNtHasConsolation((v) => !v)}
-                        >
-                          {ntHasConsolation ? '✓ Consuelo ON' : 'Consuelo OFF'}
-                        </button>
-                      </div>
-                      <button type="submit" className="tt-adm-btn-emerald">
-                        Publicar Torneo
-                      </button>
-                    </form>
-                  )}
                 </div>
 
                 <div className="tt-adm-panel">
@@ -2415,9 +2387,78 @@ export default function AdminSuiteModal({
               </div>
             )}
 
-            {/* 5. CLUBES ON/OFF */}
+            {/* 5. CLUBES ON/OFF + PEDIDOS PRO SHOP */}
             {activeTab === 'clubshop' && (
               <div className="tt-adm-stack">
+                <div className="tt-adm-panel is-highlight">
+                  <span className="tt-adm-kicker">
+                    PEDIDOS Y CANJES PRO SHOP PENDIENTES ({pendingProShopOrders.length})
+                  </span>
+                  {pendingProShopOrders.length === 0 ? (
+                    <p className="tt-adm-empty">No hay canjes del Pro Shop pendientes de entrega.</p>
+                  ) : (
+                    <div className="tt-adm-list">
+                      {pendingProShopOrders.map((ord) => {
+                        const isBusy = orderBusyId === ord.id;
+                        return (
+                          <div key={ord.id} className="tt-adm-account-card">
+                            <div
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'flex-start',
+                                gap: 8,
+                              }}
+                            >
+                              <div style={{ minWidth: 0 }}>
+                                <strong>{ord.productName}</strong>
+                                <small>
+                                  {ord.playerName} · -{Number(ord.gemsSpent || 0)} 💎 · {ord.detail || 'Almacén TOTAL TENIS'}
+                                </small>
+                              </div>
+                              <span className="tt-adm-tag-gold">PENDIENTE</span>
+                            </div>
+                            <div className="tt-adm-acc-actions">
+                              {onAdminResolveProShopOrder && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  className="tt-adm-btn-emerald is-sm"
+                                  onClick={async () => {
+                                    setOrderBusyId(ord.id);
+                                    try {
+                                      await onAdminResolveProShopOrder(ord.id, 'DELIVERED');
+                                      triggerHaptic('success');
+                                    } finally {
+                                      setOrderBusyId(null);
+                                    }
+                                  }}
+                                >
+                                  {isBusy ? 'Guardando...' : '✓ Marcar Entregado'}
+                                </button>
+                              )}
+                              {ord.playerWhatsapp && (
+                                <a
+                                  href={buildWhatsappLink(
+                                    ord.playerWhatsapp,
+                                    `Hola ${ord.playerName}, tu canje "${ord.productName}" en Pro Shop TOTAL TENIS está listo para coordinar entrega.`
+                                  )}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="tt-adm-chip"
+                                  style={{ textDecoration: 'none' }}
+                                >
+                                  WhatsApp ↗
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
                 <div className="tt-adm-panel">
                   <span className="tt-adm-kicker">
                     SEDES OFICIALES (ENCENDER / OCULTAR SIN BORRAR)
@@ -2500,7 +2541,7 @@ export default function AdminSuiteModal({
               />
             )}
 
-            {/* 7. LIBRO DE RECLAMACIONES */}
+            {/* 7. LIBRO DE RECLAMACIONES (SINCRONIZADO CON SUPABASE) */}
             {activeTab === 'reclamaciones' && (
               <div className="tt-adm-panel">
                 <span className="tt-adm-kicker">
@@ -2510,74 +2551,76 @@ export default function AdminSuiteModal({
                   <p className="tt-adm-empty">No hay hojas de reclamación registradas.</p>
                 ) : (
                   <div className="tt-adm-list">
-                    {allComplaints.map((c) => (
-                      <div key={c.code} className="tt-adm-account-card">
-                        <div
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            gap: 8,
-                          }}
-                        >
-                          <strong style={{ color: '#F3DC9B' }}>
-                            {c.code} · {c.type || c.claimType}
-                          </strong>
-                          <span
-                            className={
-                              c.status === 'ATENDIDA' ? 'tt-adm-tag-emerald' : 'tt-adm-tag-gold'
-                            }
-                          >
-                            {c.status}
-                          </span>
-                        </div>
-                        <small>
-                          {c.fullName} ({c.docType} {c.docNumber})
-                        </small>
-                        <p className="tt-adm-subcopy">{c.detail}</p>
-                        <div className="tt-adm-acc-actions">
-                          <button
-                            type="button"
-                            className="tt-adm-chip is-emerald"
-                            onClick={() => {
-                              const next = allComplaints.map((x) =>
-                                x.code === c.code
-                                  ? {
-                                      ...x,
-                                      status: x.status === 'ATENDIDA' ? 'REGISTRADA' : 'ATENDIDA',
-                                    }
-                                  : x
-                              );
-                              setLocalComplaints(next);
-                              try {
-                                window.localStorage.setItem(
-                                  ADMIN_SUITE_EDITABLE_CONFIG.complaintsStorageKey,
-                                  JSON.stringify(next)
-                                );
-                              } catch {
-                                // continuar
-                              }
+                    {allComplaints.map((c) => {
+                      const nextSt = c.status === 'ATENDIDA' ? 'REGISTRADA' : 'ATENDIDA';
+                      return (
+                        <div key={c.code} className="tt-adm-account-card">
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: 8,
                             }}
                           >
-                            {c.status === 'ATENDIDA' ? 'Reabrir' : 'Marcar Atendida'}
-                          </button>
-                          {c.phone && (
-                            <a
-                              href={buildWhatsappLink(
-                                c.phone,
-                                `Hola ${c.fullName}, te contactamos de TOTAL TENIS respecto a tu Hoja de Reclamación ${c.code}.`
-                              )}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="tt-adm-chip"
-                              style={{ textDecoration: 'none' }}
+                            <strong style={{ color: '#F3DC9B' }}>
+                              {c.code} · {c.type || c.claimType}
+                            </strong>
+                            <span
+                              className={
+                                c.status === 'ATENDIDA' ? 'tt-adm-tag-emerald' : 'tt-adm-tag-gold'
+                              }
                             >
-                              WhatsApp ↗
-                            </a>
-                          )}
+                              {c.status}
+                            </span>
+                          </div>
+                          <small>
+                            {c.fullName} ({c.docType} {c.docNumber})
+                          </small>
+                          <p className="tt-adm-subcopy">{c.detail}</p>
+                          <div className="tt-adm-acc-actions">
+                            <button
+                              type="button"
+                              className="tt-adm-chip is-emerald"
+                              onClick={() => {
+                                triggerHaptic('success');
+                                if (onAdminToggleComplaintStatus) {
+                                  onAdminToggleComplaintStatus(c.code || c.id, nextSt);
+                                }
+                                const next = allComplaints.map((x) =>
+                                  x.code === c.code ? { ...x, status: nextSt } : x
+                                );
+                                setLocalComplaints(next);
+                                try {
+                                  window.localStorage.setItem(
+                                    ADMIN_SUITE_EDITABLE_CONFIG.complaintsStorageKey,
+                                    JSON.stringify(next)
+                                  );
+                                } catch {
+                                  // continuar
+                                }
+                              }}
+                            >
+                              {c.status === 'ATENDIDA' ? 'Reabrir' : 'Marcar Atendida'}
+                            </button>
+                            {c.phone && (
+                              <a
+                                href={buildWhatsappLink(
+                                  c.phone,
+                                  `Hola ${c.fullName}, te contactamos de TOTAL TENIS respecto a tu Hoja de Reclamación ${c.code}.`
+                                )}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="tt-adm-chip"
+                                style={{ textDecoration: 'none' }}
+                              >
+                                WhatsApp ↗
+                              </a>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
