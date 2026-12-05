@@ -137,8 +137,8 @@ export function getTournamentProConfig(t, playersMap = null) {
         },
       ];
 
-  // Auto-reconciliación determinista (fuente única): garantiza que cualquier jugador aprobado en
-  // `participantsIds` raíz aparezca inmediatamente en su categoría real y salga de pendientes.
+  // Auto-reconciliación determinista: cualquier jugador aprobado en `participantsIds` raíz
+  // aparece en su categoría real y sale de pendientes inmediatamente.
   const rootApproved = Array.from(
     new Set(Array.isArray(t?.participantsIds) ? t.participantsIds.filter(Boolean) : [])
   );
@@ -464,6 +464,7 @@ export function stepTournamentLiveScore(prevRaw, action, formatKey = 'BEST_3') {
   const side = action === 'PT_A' ? 'A' : 'B';
   const idx = next.sets.length - 1;
 
+  // Super Tie-Break 3er set (cada punto suma directo al marcador del set 3)
   if (fmt === 'BEST_3' && idx === 2) {
     if (side === 'A') next.sets[2].a += 1;
     else next.sets[2].b += 1;
@@ -496,7 +497,6 @@ export function stepTournamentLiveScore(prevRaw, action, formatKey = 'BEST_3') {
 
 /* ==========================================================================
    MOTOR DE LLAVES DINÁMICO 4 / 8 / 16 CON BYE AUTOMÁTICO POR CATEGORÍA
-   (100% REAL: NUNCA RELLENA JUGADORES FALSOS SI HAY 0 INSCRITOS)
    ========================================================================== */
 export function buildProCategoryBracket(tournament, catObj, playersMap, allPlayers) {
   const pro = getTournamentProConfig(tournament, playersMap);
@@ -506,9 +506,7 @@ export function buildProCategoryBracket(tournament, catObj, playersMap, allPlaye
   const isLegacySingle =
     catId === 'cat-main' && (!tournament?.bracketResults?._pro?.categories);
 
-  const ids = Array.isArray(resolvedCat?.participantsIds)
-    ? [...resolvedCat.participantsIds]
-    : [];
+  const ids = Array.isArray(resolvedCat?.participantsIds) ? [...resolvedCat.participantsIds] : [];
 
   const configuredMax = Number(resolvedCat?.drawSize) || Number(tournament?.drawSize) || 16;
   let drawSize = configuredMax;
@@ -530,6 +528,7 @@ export function buildProCategoryBracket(tournament, catObj, playersMap, allPlaye
   if (byeCount > 0) {
     const firstRoundMatchCount = drawSize / 2;
     let cursor = 0;
+    // Primero colocamos al jugador A en cada cruce que recibe BYE (los mejores cabezas de serie)
     for (let m = 0; m < firstRoundMatchCount; m += 1) {
       if (m < byeCount && cursor < enrolledPlayers.length) {
         slotPlayers[m * 2] = enrolledPlayers[cursor++];
@@ -986,6 +985,7 @@ export function TournamentMatchDetailModal({
       isTopLayer
     >
       <div className="tt-tmd-stack">
+        {/* Cabecera de estado + Fecha límite */}
         <div className="tt-tmd-meta-strip">
           <span className={`tt-tmd-pill is-${match.status.toLowerCase()}`}>
             {match.status === 'IN_PLAY'
@@ -1005,6 +1005,7 @@ export function TournamentMatchDetailModal({
           )}
         </div>
 
+        {/* Tarjeta VS con Fotos + Acceso a Perfil y H2H */}
         <div className="tt-tmd-vs-box">
           {[
             { player: pA, side: 'A', fallback: match.fallbackSourceA },
@@ -1051,6 +1052,7 @@ export function TournamentMatchDetailModal({
           })}
         </div>
 
+        {/* Acciones rápidas del Jugador (WhatsApp Rival, Comisión, H2H, Story) */}
         {bothReady && (
           <div className="tt-tmd-quick-row">
             {onOpenHeadToHead && currentUser && rivalPlayer && (
@@ -1153,6 +1155,7 @@ export function TournamentMatchDetailModal({
           </div>
         )}
 
+        {/* MARCADOR EN VIVO (SOLO LECTURA PARA ESPECTADORES / INTERACTIVO PARA ÁRBITRO O DIRECTOR) */}
         {bothReady && (match.status === 'IN_PLAY' || match.status === 'PENDING_VALIDATION' || canOperateLiveScore) && (
           <div className="tt-tmd-live-board">
             <div className="tt-tmd-lb-head">
@@ -1225,6 +1228,7 @@ export function TournamentMatchDetailModal({
           </div>
         )}
 
+        {/* PANEL DE VALIDACIÓN PENDIENTE (SOLO DIRECTOR / ADMIN) */}
         {isDirector && match.status === 'PENDING_VALIDATION' && bothReady && (
           <div className="tt-tmd-director-alert">
             <strong>
@@ -1275,6 +1279,7 @@ export function TournamentMatchDetailModal({
           </div>
         )}
 
+        {/* CONTROLES EXCLUSIVOS DEL DIRECTOR DE TORNEO / ADMIN */}
         {isDirector && bothReady && (
           <div className="tt-tmd-director-box">
             <span className="tt-tmd-kicker">CONTROL DE DIRECTOR DE TORNEO</span>
