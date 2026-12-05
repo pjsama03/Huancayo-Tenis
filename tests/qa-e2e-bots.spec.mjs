@@ -3,7 +3,7 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 
 /* ==========================================================================
-   SIMULADOR MULTI-BOT E2E TOTAL ("TODO ES TODO") · v5.4 (24 PRUEBAS) · TOTAL TENIS
+   SIMULADOR MULTI-BOT E2E TOTAL ("TODO ES TODO") · v6.0 (25 PRUEBAS FUNCIONALES) · TOTAL TENIS
    Construido directamente sobre v4.3 (conserva intactas E2E-01 a E2E-16) +
    8 pruebas nuevas (E2E-17 a E2E-24): Keepalive/Open Graph, Radar compacto
    1 línea en Sedes, Pronóstico Open-Meteo + Escudo de Lluvia, Cancha Abierta,
@@ -436,7 +436,7 @@ async function acceptIncomingChallengeOnB(pageB, challengerFirstName) {
 }
 
 async function runFullSuite() {
-  console.log(`🤖 Iniciando Simulador E2E TOTAL ("TODO ES TODO" v5.4 · 24 pruebas) contra: ${TARGET_URL}`);
+  console.log(`🤖 Iniciando Simulador E2E TOTAL ("TODO ES TODO" v6.0 · 25 pruebas funcionales) contra: ${TARGET_URL}`);
   const browser = await chromium.launch({ headless: true });
 
   const botA = await createBotContext(browser, 'Bot-A');
@@ -1585,17 +1585,106 @@ async function runFullSuite() {
     }
 
     // ======================================================================
-    // E2E-24 (NUEVA): SALAS PRIVADAS + AISLAMIENTO ADMIN + 0 ERRORES JS/HTTP
+    // E2E-24 (FUNCIONAL REAL): SALAS PRIVADAS CICLO COMPLETO (CREAR/CLAVE -> UNIRSE BOT B -> PERSISTENCIA -> LIMPIEZA)
     // ======================================================================
     try {
       await clickDockTab(botA.page, /Torneos/i);
       await botA.page.waitForTimeout(550);
-      const privTab = botA.page.locator('button:has-text("Privad"), [role="tab"]:has-text("Privad"), button:has-text("Salas")').first();
-      const hasPrivTab = await privTab.isVisible().catch(() => false);
+      const privTabA = botA.page.locator('[role="tab"]:has-text("Privad"), button:has-text("Privad")').first();
+      const hasPrivTab = await privTabA.isVisible().catch(() => false);
+      let roomCode = '';
+      let botBJoined = false;
+      let persistedAfterReload = false;
+
       if (hasPrivTab) {
-        await privTab.click({ timeout: 5000 });
-        await botA.page.waitForTimeout(500);
+        await privTabA.click({ timeout: 5000 });
+        await botA.page.waitForTimeout(600);
+
+        // Si Bot A ya tiene una sala abierta, reutilizamos su clave; si no, creamos una nueva real
+        const existingPill = botA.page.locator('.tt-priv-code-pill').first();
+        if (await existingPill.isVisible().catch(() => false)) {
+          const pillTxt = (await existingPill.innerText().catch(() => '')) || '';
+          const mCode = pillTxt.match(/TT-[A-Z0-9]{4}/i);
+          if (mCode) roomCode = mCode[0].toUpperCase();
+        }
+
+        if (!roomCode) {
+          const createBtn = botA.page.locator('button:has-text("Crear Nueva Sala Privada")').first();
+          if (await createBtn.isVisible().catch(() => false)) {
+            await createBtn.click({ timeout: 5000 });
+            await botA.page.waitForTimeout(500);
+            const cDlg = botA.page.locator('[role="dialog"]').last();
+            const nameIn = cDlg.locator('input[type="text"]').first();
+            const submitRoomBtn = cDlg.locator('button[type="submit"]:has-text("Crear Sala")').first();
+            if ((await nameIn.isVisible().catch(() => false)) && !(await submitRoomBtn.isDisabled().catch(() => true))) {
+              await nameIn.fill(`Copa QA ${String(Date.now()).slice(-4)}`);
+              await submitRoomBtn.click({ timeout: 5000 });
+              await botA.page.waitForTimeout(1500);
+              const modalCodeTxt = (await botA.page.locator('.tt-priv-modal-banner').first().innerText().catch(() => '')) || '';
+              const mCode2 = modalCodeTxt.match(/TT-[A-Z0-9]{4}/i);
+              if (mCode2) roomCode = mCode2[0].toUpperCase();
+              await dismissSplashAndModals(botA.page);
+            }
+          }
+        }
+
         await takeShot(botA.page, '23-salas-privadas.png');
+
+        // Bot B se une realmente por clave y recarga para verificar persistencia real en Supabase
+        if (roomCode) {
+          await botB.page.reload({ waitUntil: 'domcontentloaded' });
+          await clickDockTab(botB.page, /Torneos/i);
+          const privTabB = botB.page.locator('[role="tab"]:has-text("Privad"), button:has-text("Privad")').first();
+          if (await privTabB.isVisible().catch(() => false)) {
+            await privTabB.click({ timeout: 5000 });
+            await botB.page.waitForTimeout(550);
+            await botB.page.locator('.tt-priv-code-input').first().fill(roomCode);
+            await botB.page.locator('button:has-text("Unirme con Clave")').first().click({ timeout: 5000 });
+            await botB.page.waitForTimeout(1600);
+
+            const roomDlgB = botB.page.locator('[role="dialog"]').last();
+            const inscTabB = roomDlgB.locator('.tt-tmodal-tab:has-text("Inscritos")').first();
+            if (await inscTabB.isVisible().catch(() => false)) {
+              await inscTabB.click({ timeout: 4000 });
+              await botB.page.waitForTimeout(450);
+            }
+            const rowsTextNow = (await roomDlgB.innerText().catch(() => '')) || '';
+            botBJoined = rowsTextNow.toLowerCase().includes(firstB.toLowerCase());
+
+            // Recargar Bot B y confirmar que sigue persistido en Supabase
+            if (botBJoined) {
+              await botB.page.reload({ waitUntil: 'domcontentloaded' });
+              await clickDockTab(botB.page, /Torneos/i);
+              await botB.page.locator('[role="tab"]:has-text("Privad"), button:has-text("Privad")').first().click({ timeout: 5000 });
+              await botB.page.waitForTimeout(550);
+              const myRoomCard = botB.page.locator('.tt-priv-room-card').filter({ hasText: roomCode }).first();
+              persistedAfterReload = await myRoomCard.isVisible().catch(() => false);
+            }
+          }
+
+          // Limpieza: Bot A retira a Bot B si está abierto para no llenar la sala en futuras corridas
+          await botA.page.reload({ waitUntil: 'domcontentloaded' });
+          await clickDockTab(botA.page, /Torneos/i);
+          await botA.page.locator('[role="tab"]:has-text("Privad"), button:has-text("Privad")').first().click({ timeout: 5000 });
+          await botA.page.waitForTimeout(550);
+          const roomCardA = botA.page.locator('.tt-priv-room-card').filter({ hasText: roomCode }).first();
+          if (await roomCardA.isVisible().catch(() => false)) {
+            await roomCardA.locator('button:has-text("Abrir Sala")').first().click({ timeout: 5000 });
+            await botA.page.waitForTimeout(500);
+            const dlgA = botA.page.locator('[role="dialog"]').last();
+            const tabInscA = dlgA.locator('.tt-tmodal-tab:has-text("Inscritos")').first();
+            if (await tabInscA.isVisible().catch(() => false)) {
+              await tabInscA.click({ timeout: 4000 });
+              await botA.page.waitForTimeout(450);
+              const kickB = dlgA.locator('.tt-enrolled-row').filter({ hasText: firstB }).locator('.tt-kick-mini-btn').first();
+              if (await kickB.isVisible().catch(() => false)) {
+                await kickB.click({ timeout: 4000 });
+                await botA.page.waitForTimeout(900);
+              }
+            }
+            await dismissSplashAndModals(botA.page);
+          }
+        }
       }
 
       await guest.page.goto(TARGET_URL, { waitUntil: 'domcontentloaded', timeout: 45000 });
@@ -1604,17 +1693,103 @@ async function runFullSuite() {
 
       const zeroJsErrors = pageErrors.length === 0;
       const zeroHttpFails = failedRequests.length === 0;
-      const allClean = hasPrivTab && !guestSeesAdminBar && zeroJsErrors && zeroHttpFails;
+      const allClean =
+        hasPrivTab &&
+        Boolean(roomCode) &&
+        botBJoined &&
+        persistedAfterReload &&
+        !guestSeesAdminBar &&
+        zeroJsErrors &&
+        zeroHttpFails;
 
       recordStep(
         'E2E-24',
-        'Salas Privadas + Seguridad visitante (0 Admin) + 0 errores JS/HTTP',
+        'Salas Privadas ciclo real (clave -> Bot B se une -> persiste) + 0 errores JS/HTTP',
         allClean,
-        `SalasPrivadas=${hasPrivTab}, VisitanteSinAdmin=${!guestSeesAdminBar}, JS_Errors=${pageErrors.length}, HTTP_Fails=${failedRequests.length}`,
+        `Clave=${roomCode || 'N/A'}, BotBUnido=${botBJoined}, PersisteTrasRecarga=${persistedAfterReload}, SinAdminVisitante=${!guestSeesAdminBar}, JS=${pageErrors.length}, HTTP=${failedRequests.length}`,
         '23-salas-privadas.png'
       );
     } catch (err) {
-      recordStep('E2E-24', 'Salas Privadas + Seguridad + Salud Global', false, err?.message || String(err));
+      recordStep('E2E-24', 'Salas Privadas ciclo real + Seguridad', false, err?.message || String(err));
+    }
+
+    // ======================================================================
+    // E2E-25 (FUNCIONAL REAL): TORNEOS OFICIALES — AUDITORÍA DE VERDAD ÚNICA
+    // Verifica que el contador de cupos de cada tarjeta coincida EXACTO con la
+    // suma de inscritos reales dentro del modal (cero 11/16 mentirosos ni 0/16 fantasma)
+    // ======================================================================
+    try {
+      await clickDockTab(botA.page, /Torneos/i);
+      await botA.page.waitForTimeout(600);
+      const ofTab = botA.page.locator('[role="tab"]:has-text("Oficiales")').first();
+      if (await ofTab.isVisible().catch(() => false)) {
+        await ofTab.click({ timeout: 4000 });
+        await botA.page.waitForTimeout(450);
+      }
+
+      const cardsCount = await botA.page.locator('.tt-tcard').count();
+      let checkedCards = 0;
+      let allCountsMatch = cardsCount > 0;
+      const mismatches = [];
+
+      for (let i = 0; i < Math.min(cardsCount, 3); i += 1) {
+        const card = botA.page.locator('.tt-tcard').nth(i);
+        const cardTitle = ((await card.locator('.tt-tcard-title').first().innerText().catch(() => '')) || `Torneo ${i + 1}`).trim();
+        const spotsTxt = ((await card.locator('.tt-spots-head').first().innerText().catch(() => '')) || '').trim();
+        const mCard = spotsTxt.match(/(\d+)\s*\/\s*(\d+)/);
+        const cardEnrolled = mCard ? Number(mCard[1]) : -1;
+        const cardShowsUserEnrolled = await card.locator('.tt-enrolled-pill').first().isVisible().catch(() => false);
+
+        await card.locator('button:has-text("Llaves y Premios")').first().click({ timeout: 5000 });
+        await botA.page.waitForTimeout(550);
+
+        const tDlg = botA.page.locator('[role="dialog"]').last();
+        const catPills = tDlg.locator('.tt-cat-pill-pro small');
+        const catPillCount = await catPills.count();
+        let modalTotalEnrolled = 0;
+
+        if (catPillCount > 0) {
+          for (let c = 0; c < catPillCount; c += 1) {
+            const nTxt = ((await catPills.nth(c).innerText().catch(() => '0')) || '0').trim();
+            modalTotalEnrolled += Number(nTxt) || 0;
+          }
+        } else {
+          const inscBtnTxt = ((await tDlg.locator('.tt-tmodal-tab:has-text("Inscritos")').first().innerText().catch(() => '')) || '');
+          const mInsc = inscBtnTxt.match(/(\d+)\s*\/\s*(\d+)/);
+          modalTotalEnrolled = mInsc ? Number(mInsc[1]) : 0;
+        }
+
+        if (cardEnrolled !== modalTotalEnrolled) {
+          allCountsMatch = false;
+          mismatches.push(`${cardTitle}: tarjeta=${cardEnrolled} vs modal=${modalTotalEnrolled}`);
+        }
+
+        if (cardShowsUserEnrolled) {
+          await tDlg.locator('.tt-tmodal-tab:has-text("Inscritos")').first().click({ timeout: 4000 });
+          await botA.page.waitForTimeout(400);
+          const dlgTxt = (await tDlg.innerText().catch(() => '')) || '';
+          if (!dlgTxt.toLowerCase().includes(firstA.toLowerCase())) {
+            allCountsMatch = false;
+            mismatches.push(`${cardTitle}: muestra Inscrito pero ${firstA} no figura en la lista`);
+          }
+        }
+
+        checkedCards += 1;
+        if (i === 0) await takeShot(botA.page, '24-torneos-verdad-unica.png');
+        await dismissSplashAndModals(botA.page);
+      }
+
+      recordStep(
+        'E2E-25',
+        'Torneos Oficiales: Coherencia real tarjeta vs categorías/inscritos (cero cupos falsos)',
+        allCountsMatch && checkedCards > 0,
+        allCountsMatch && checkedCards > 0
+          ? `${checkedCards} torneo(s) auditado(s): conteo tarjeta === inscritos reales en categorías.`
+          : `Desajuste detectado: ${mismatches.join(' | ') || 'sin tarjetas visibles'}`,
+        '24-torneos-verdad-unica.png'
+      );
+    } catch (err) {
+      recordStep('E2E-25', 'Torneos Oficiales: Coherencia real tarjeta vs inscritos', false, err?.message || String(err));
     }
   } catch (err) {
     recordStep('E2E-FATAL', 'Ejecución general del simulador', false, String(err?.message || err));
@@ -1639,7 +1814,7 @@ async function runFullSuite() {
   const healthPct = totalCount > 0 ? Math.round((passedCount / totalCount) * 100) : 0;
 
   const mdLines = [
-    `# 🤖 Reporte Simulador Multi-Bot E2E TOTAL ("TODO ES TODO" v5.4 · 24 Pruebas) · TOTAL TENIS`,
+    `# 🤖 Reporte Simulador Multi-Bot E2E TOTAL ("TODO ES TODO" v6.0 · 25 Pruebas Funcionales) · TOTAL TENIS`,
     `- **URL probada:** ${TARGET_URL}`,
     `- **Salud E2E Global:** **${passedCount}/${totalCount} pruebas aprobadas (${healthPct}%)**`,
     `- **Errores JS (pageerror):** ${pageErrors.length}`,
