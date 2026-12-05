@@ -79,26 +79,114 @@ export function computeDaysLeftInfo(deadlineIso) {
   return { label: `Faltan ${diffDays} días`, pretty, expired: false, diffDays };
 }
 
-export function getTournamentProConfig(t) {
+function matchPlayerToCategoryIndex(categories, playerObj) {
+  if (!Array.isArray(categories) || categories.length === 0) return 0;
+  if (!playerObj) return 0;
+  const catName = String(getCategoryByPoints(playerObj.points)?.name || '').trim().toLowerCase();
+  const division = String(playerObj.division || '').trim().toLowerCase();
+
+  const exactIdx = categories.findIndex((c) => {
+    const lbl = String(c?.label || '').trim().toLowerCase();
+    return Boolean(lbl && (catName === lbl || catName.startsWith(lbl) || lbl.startsWith(catName)));
+  });
+  if (exactIdx >= 0) return exactIdx;
+
+  if (division === 'damas') {
+    const dIdx = categories.findIndex((c) => String(c?.label || '').toLowerCase().includes('damas'));
+    if (dIdx >= 0) return dIdx;
+  }
+  return 0;
+}
+
+export function getTournamentProConfig(t, playersMap = null) {
   const raw = t?.bracketResults?._pro || {};
   const visibility = raw.visibility === 'PRIVATE' ? 'PRIVATE' : 'PUBLIC';
   const matchFormat = MATCH_FORMATS[raw.matchFormat] ? raw.matchFormat : 'BEST_3';
   const modality = raw.modality === 'FLEXIBLE' ? 'FLEXIBLE' : 'PRESENCIAL';
 
-  let categories = Array.isArray(raw.categories) && raw.categories.length > 0 ? raw.categories : null;
-  if (!categories) {
-    const defaultDraw = Number(t?.drawSize) === 4 ? 4 : Number(t?.drawSize) === 8 ? 8 : 16;
-    categories = [
-      {
-        id: 'cat-main',
-        label: visibility === 'PRIVATE' ? 'Cuadro Único' : t?.categoryLabel || 'Abierto',
-        drawSize: defaultDraw,
-        participantsIds: Array.isArray(t?.participantsIds) ? [...t.participantsIds] : [],
-        pendingPaymentIds: Array.isArray(t?.pendingPaymentIds) ? [...t.pendingPaymentIds] : [],
-        roundDeadlines: raw.roundDeadlines || {},
-      },
-    ];
-  }
+  const rawCategories =
+    Array.isArray(raw.categories) && raw.categories.length > 0 ? raw.categories : null;
+
+  let categories = rawCategories
+    ? rawCategories.map((c, idx) => ({
+        ...c,
+        id: c.id || `cat-${idx + 1}`,
+        label: c.label || (visibility === 'PRIVATE' ? 'Cuadro Único' : `Cat. ${idx + 1}`),
+        drawSize: Number(c.drawSize) || Number(t?.drawSize) || 16,
+        participantsIds: Array.from(
+          new Set(Array.isArray(c.participantsIds) ? c.participantsIds.filter(Boolean) : [])
+        ),
+        pendingPaymentIds: Array.from(
+          new Set(Array.isArray(c.pendingPaymentIds) ? c.pendingPaymentIds.filter(Boolean) : [])
+        ),
+        roundDeadlines:
+          c.roundDeadlines && typeof c.roundDeadlines === 'object' ? { ...c.roundDeadlines } : {},
+      }))
+    : [
+        {
+          id: 'cat-main',
+          label: visibility === 'PRIVATE' ? 'Cuadro Único' : t?.categoryLabel || 'Abierto',
+          drawSize: Number(t?.drawSize) === 4 ? 4 : Number(t?.drawSize) === 8 ? 8 : 16,
+          participantsIds: Array.from(
+            new Set(Array.isArray(t?.participantsIds) ? t.participantsIds.filter(Boolean) : [])
+          ),
+          pendingPaymentIds: Array.from(
+            new Set(Array.isArray(t?.pendingPaymentIds) ? t.pendingPaymentIds.filter(Boolean) : [])
+          ),
+          roundDeadlines: raw.roundDeadlines ? { ...raw.roundDeadlines } : {},
+        },
+      ];
+
+  // Auto-reconciliación determinista (fuente única): garantiza que cualquier jugador aprobado en
+  // `participantsIds` raíz aparezca inmediatamente en su categoría real y salga de pendientes.
+  const rootApproved = Array.from(
+    new Set(Array.isArray(t?.participantsIds) ? t.participantsIds.filter(Boolean) : [])
+  );
+  rootApproved.forEach((pid) => {
+    const alreadyInCat = categories.some((c) => c.participantsIds.includes(pid));
+    if (alreadyInCat) {
+      categories.forEach((c) => {
+        if (c.participantsIds.includes(pid) && c.pendingPaymentIds.includes(pid)) {
+          c.pendingPaymentIds = c.pendingPaymentIds.filter((id) => id !== pid);
+        }
+      });
+      return;
+    }
+    const pendingCats = categories.filter((c) => c.pendingPaymentIds.includes(pid));
+    if (pendingCats.length > 0) {
+      pendingCats.forEach((c) => {
+        c.pendingPaymentIds = c.pendingPaymentIds.filter((id) => id !== pid);
+        c.participantsIds = Array.from(new Set([...c.participantsIds, pid]));
+      });
+    } else {
+      const pObj = playersMap && playersMap[pid] ? playersMap[pid] : null;
+      const targetIdx = matchPlayerToCategoryIndex(categories, pObj);
+      if (categories[targetIdx]) {
+        categories[targetIdx].participantsIds = Array.from(
+          new Set([...categories[targetIdx].participantsIds, pid])
+        );
+      }
+    }
+  });
+
+  const rootPending = Array.from(
+    new Set(Array.isArray(t?.pendingPaymentIds) ? t.pendingPaymentIds.filter(Boolean) : [])
+  );
+  rootPending.forEach((pid) => {
+    if (rootApproved.includes(pid)) return;
+    const alreadyTracked = categories.some(
+      (c) => c.participantsIds.includes(pid) || c.pendingPaymentIds.includes(pid)
+    );
+    if (!alreadyTracked) {
+      const pObj = playersMap && playersMap[pid] ? playersMap[pid] : null;
+      const targetIdx = matchPlayerToCategoryIndex(categories, pObj);
+      if (categories[targetIdx]) {
+        categories[targetIdx].pendingPaymentIds = Array.from(
+          new Set([...categories[targetIdx].pendingPaymentIds, pid])
+        );
+      }
+    }
+  });
 
   return {
     visibility,
@@ -129,6 +217,50 @@ export function getTournamentProConfig(t) {
     matches: raw.matches && typeof raw.matches === 'object' ? raw.matches : {},
     createdAt: raw.createdAt || null,
     drawLocked: Boolean(raw.drawLocked),
+  };
+}
+
+/* Fuente única de verdad para conteo real de cupos e inscritos (tarjeta + modal + Admin) */
+export function getTournamentEnrollmentSummary(t, playersMap = null) {
+  const pro = getTournamentProConfig(t, playersMap);
+  const categories = pro.categories || [];
+  const hasPlayersMap = Boolean(playersMap && Object.keys(playersMap).length > 0);
+  const resolveValidIds = (ids) => {
+    const uniq = Array.from(new Set((ids || []).filter(Boolean)));
+    return hasPlayersMap ? uniq.filter((id) => Boolean(playersMap[id])) : uniq;
+  };
+
+  let totalCapacity = 0;
+  let totalCategoryEntries = 0;
+  const uniqueEnrolled = new Set();
+  const uniquePending = new Set();
+
+  categories.forEach((c) => {
+    const cap = Number(c.drawSize) || Number(t?.drawSize) || 16;
+    totalCapacity += cap;
+    const validEnrolled = resolveValidIds(c.participantsIds);
+    const validPending = resolveValidIds(c.pendingPaymentIds);
+    totalCategoryEntries += validEnrolled.length;
+    validEnrolled.forEach((id) => uniqueEnrolled.add(id));
+    validPending.forEach((id) => {
+      if (!uniqueEnrolled.has(id)) uniquePending.add(id);
+    });
+  });
+
+  const safeCapacity = Math.max(1, totalCapacity || Number(t?.drawSize) || 16);
+  const enrolledCount = totalCategoryEntries;
+  const spotsLeft = Math.max(0, safeCapacity - enrolledCount);
+  const fillPct = Math.min(100, Math.round((enrolledCount / safeCapacity) * 100));
+
+  return {
+    enrolledCount,
+    uniquePlayersCount: uniqueEnrolled.size,
+    totalCapacity: safeCapacity,
+    spotsLeft,
+    fillPct,
+    categoriesCount: categories.length,
+    enrolledIds: Array.from(uniqueEnrolled),
+    pendingIds: Array.from(uniquePending),
   };
 }
 
@@ -332,7 +464,6 @@ export function stepTournamentLiveScore(prevRaw, action, formatKey = 'BEST_3') {
   const side = action === 'PT_A' ? 'A' : 'B';
   const idx = next.sets.length - 1;
 
-  // Super Tie-Break 3er set (cada punto suma directo al marcador del set 3)
   if (fmt === 'BEST_3' && idx === 2) {
     if (side === 'A') next.sets[2].a += 1;
     else next.sets[2].b += 1;
@@ -365,20 +496,21 @@ export function stepTournamentLiveScore(prevRaw, action, formatKey = 'BEST_3') {
 
 /* ==========================================================================
    MOTOR DE LLAVES DINÁMICO 4 / 8 / 16 CON BYE AUTOMÁTICO POR CATEGORÍA
+   (100% REAL: NUNCA RELLENA JUGADORES FALSOS SI HAY 0 INSCRITOS)
    ========================================================================== */
 export function buildProCategoryBracket(tournament, catObj, playersMap, allPlayers) {
-  const pro = getTournamentProConfig(tournament);
-  const catId = catObj?.id || 'cat-main';
+  const pro = getTournamentProConfig(tournament, playersMap);
+  const catId = catObj?.id || pro.categories[0]?.id || 'cat-main';
+  const resolvedCat =
+    pro.categories.find((c) => c.id === catId) || catObj || pro.categories[0];
   const isLegacySingle =
     catId === 'cat-main' && (!tournament?.bracketResults?._pro?.categories);
 
-  let ids = Array.isArray(catObj?.participantsIds) ? [...catObj.participantsIds] : [];
-  if (isLegacySingle && ids.length === 0 && !isPrivateTournament(tournament) && allPlayers.length > 0) {
-    const legacyDraw = Number(tournament?.drawSize) === 8 ? 8 : 16;
-    ids = allPlayers.slice(0, Math.min(legacyDraw, allPlayers.length)).map((p) => p.id);
-  }
+  const ids = Array.isArray(resolvedCat?.participantsIds)
+    ? [...resolvedCat.participantsIds]
+    : [];
 
-  const configuredMax = Number(catObj?.drawSize) || Number(tournament?.drawSize) || 16;
+  const configuredMax = Number(resolvedCat?.drawSize) || Number(tournament?.drawSize) || 16;
   let drawSize = configuredMax;
   if (ids.length > 0 && ids.length <= 4) drawSize = 4;
   else if (ids.length > 4 && ids.length <= 8 && configuredMax >= 8) drawSize = 8;
@@ -398,7 +530,6 @@ export function buildProCategoryBracket(tournament, catObj, playersMap, allPlaye
   if (byeCount > 0) {
     const firstRoundMatchCount = drawSize / 2;
     let cursor = 0;
-    // Primero colocamos al jugador A en cada cruce que recibe BYE (los mejores cabezas de serie)
     for (let m = 0; m < firstRoundMatchCount; m += 1) {
       if (m < byeCount && cursor < enrolledPlayers.length) {
         slotPlayers[m * 2] = enrolledPlayers[cursor++];
@@ -416,7 +547,7 @@ export function buildProCategoryBracket(tournament, catObj, playersMap, allPlaye
 
   const proMatches = pro.matches || {};
   const legacySaved = tournament?.bracketResults || {};
-  const deadlines = catObj?.roundDeadlines || {};
+  const deadlines = resolvedCat?.roundDeadlines || {};
 
   const resolveMatch = (matchId, pA, pB, roundKey, roundLabel, defaultCourt, fallbackSourceA, fallbackSourceB) => {
     const compositeKey = `${catId}__${matchId}`;
@@ -855,7 +986,6 @@ export function TournamentMatchDetailModal({
       isTopLayer
     >
       <div className="tt-tmd-stack">
-        {/* Cabecera de estado + Fecha límite */}
         <div className="tt-tmd-meta-strip">
           <span className={`tt-tmd-pill is-${match.status.toLowerCase()}`}>
             {match.status === 'IN_PLAY'
@@ -875,7 +1005,6 @@ export function TournamentMatchDetailModal({
           )}
         </div>
 
-        {/* Tarjeta VS con Fotos + Acceso a Perfil y H2H */}
         <div className="tt-tmd-vs-box">
           {[
             { player: pA, side: 'A', fallback: match.fallbackSourceA },
@@ -922,7 +1051,6 @@ export function TournamentMatchDetailModal({
           })}
         </div>
 
-        {/* Acciones rápidas del Jugador (WhatsApp Rival, Comisión, H2H, Story) */}
         {bothReady && (
           <div className="tt-tmd-quick-row">
             {onOpenHeadToHead && currentUser && rivalPlayer && (
@@ -1025,7 +1153,6 @@ export function TournamentMatchDetailModal({
           </div>
         )}
 
-        {/* MARCADOR EN VIVO (SOLO LECTURA PARA ESPECTADORES / INTERACTIVO PARA ÁRBITRO O DIRECTOR) */}
         {bothReady && (match.status === 'IN_PLAY' || match.status === 'PENDING_VALIDATION' || canOperateLiveScore) && (
           <div className="tt-tmd-live-board">
             <div className="tt-tmd-lb-head">
@@ -1098,7 +1225,6 @@ export function TournamentMatchDetailModal({
           </div>
         )}
 
-        {/* PANEL DE VALIDACIÓN PENDIENTE (SOLO DIRECTOR / ADMIN) */}
         {isDirector && match.status === 'PENDING_VALIDATION' && bothReady && (
           <div className="tt-tmd-director-alert">
             <strong>
@@ -1149,7 +1275,6 @@ export function TournamentMatchDetailModal({
           </div>
         )}
 
-        {/* CONTROLES EXCLUSIVOS DEL DIRECTOR DE TORNEO / ADMIN */}
         {isDirector && bothReady && (
           <div className="tt-tmd-director-box">
             <span className="tt-tmd-kicker">CONTROL DE DIRECTOR DE TORNEO</span>
