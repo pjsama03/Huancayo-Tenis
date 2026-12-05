@@ -323,9 +323,15 @@ export function SmartImage({
 }
 
 /* ==========================================================================
-   5. MOTOR UNIVERSAL <ModalPortal /> (SCROLL BLINDADO + CAPA MÁXIMA AUTH)
+   5. MOTOR UNIVERSAL <ModalPortal /> (PILA DINÁMICA + SCROLL BLINDADO + ESCAPE ÚNICO)
+   - Evita congelamiento del scroll al cerrar modales anidados fuera de orden.
+   - El último modal abierto siempre queda encima (cero modales escondidos detrás).
+   - La tecla Escape cierra únicamente el modal superior de la pila.
+   - Soporte táctil fiable en iOS (onPointerDown).
    ========================================================================== */
-let openModalCount = 0;
+const modalStack = [];
+let savedBodyOverflow = null;
+let modalOrderSeq = 0;
 
 export function ModalPortal({
   isOpen,
@@ -342,9 +348,11 @@ export function ModalPortal({
   hideHeader = false,
   headerExtra = null,
 }) {
+  const modalId = useId();
   const bodyRef = useRef(null);
   const onCloseRef = useRef(onClose);
   const backdropDownRef = useRef(false);
+  const [stackOrder, setStackOrder] = useState(0);
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -353,38 +361,47 @@ export function ModalPortal({
   useEffect(() => {
     if (!isOpen || typeof document === 'undefined') return undefined;
 
-    openModalCount += 1;
-    const prevOverflow = document.body.style.overflow;
-    if (openModalCount === 1) {
+    modalOrderSeq += 1;
+    const myOrder = modalOrderSeq;
+    setStackOrder(myOrder);
+
+    if (modalStack.length === 0) {
+      savedBodyOverflow = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
     }
+    modalStack.push(modalId);
 
     const raf = window.requestAnimationFrame(() => {
       if (bodyRef.current) bodyRef.current.scrollTop = 0;
     });
 
     const handleKey = (e) => {
-      if (e.key === 'Escape' && onCloseRef.current) onCloseRef.current();
+      if (e.key !== 'Escape') return;
+      if (modalStack[modalStack.length - 1] !== modalId) return;
+      if (onCloseRef.current) {
+        e.stopPropagation();
+        onCloseRef.current();
+      }
     };
     window.addEventListener('keydown', handleKey);
 
     return () => {
       window.cancelAnimationFrame(raf);
       window.removeEventListener('keydown', handleKey);
-      openModalCount = Math.max(0, openModalCount - 1);
-      if (openModalCount === 0) {
-        document.body.style.overflow = prevOverflow || '';
+      const pos = modalStack.lastIndexOf(modalId);
+      if (pos >= 0) modalStack.splice(pos, 1);
+      if (modalStack.length === 0) {
+        document.body.style.overflow = savedBodyOverflow || '';
+        savedBodyOverflow = null;
       }
     };
-  }, [isOpen]);
+  }, [isOpen, modalId]);
 
   if (!isOpen || typeof document === 'undefined') return null;
 
-  const layerStyle = isAuthLayer
-    ? { zIndex: 9500 }
-    : isTopLayer
-    ? { zIndex: 2500 }
-    : undefined;
+  const baseZ = isAuthLayer ? 9500 : isTopLayer ? 2500 : 1400;
+  const dynamicZ = baseZ + (stackOrder % 400) * 2;
+  const layerStyle = { zIndex: dynamicZ };
 
   return createPortal(
     <div
@@ -395,7 +412,7 @@ export function ModalPortal({
       role="dialog"
       aria-modal="true"
       aria-label={typeof title === 'string' ? title : 'Ventana TOTAL TENIS'}
-      onMouseDown={(e) => {
+      onPointerDown={(e) => {
         backdropDownRef.current = e.target === e.currentTarget;
       }}
       onClick={(e) => {
