@@ -412,6 +412,37 @@ async function main() {
     assert.ok(html.includes('/assets/torneo-apertura.png'), 'og:image debe apuntar a /assets/torneo-apertura.png');
   });
 
+  await runTest('CTR-08', 'TorneosView.jsx usa conteo real único (cero fórmula falsa drawSize - 5)', () => {
+    const src = readRepoFile('src/pages/TorneosView.jsx');
+    assert.ok(src.includes('getTournamentEnrollmentSummary'), 'TorneosView debe usar getTournamentEnrollmentSummary');
+    assert.ok(!src.includes('t.drawSize - 5'), 'Eliminada la fórmula falsa drawSize - 5 que pintaba 11/16');
+  });
+
+  await runTest('CTR-09', 'TorneosProParts.jsx reconcilia aprobados a su categoría y no inventa jugadores en llaves vacías', () => {
+    const src = readRepoFile('src/components/TorneosProParts.jsx');
+    assert.ok(src.includes('export function getTournamentEnrollmentSummary'), 'Debe exportar getTournamentEnrollmentSummary');
+    assert.ok(src.includes('matchPlayerToCategoryIndex'), 'Debe reconciliar aprobados raíz con su categoría');
+    assert.ok(!src.includes('allPlayers.slice(0, Math.min(legacyDraw'), 'No debe rellenar llaves vacías con jugadores falsos');
+  });
+
+  await runTest('CTR-10', 'App.jsx aprueba torneos atómicamente en _pro.categories y separa sponsor_metrics', () => {
+    const src = readRepoFile('src/App.jsx');
+    assert.ok(src.includes('const tournamentsRef = useRef([]);'), 'App.jsx debe mantener tournamentsRef fresco');
+    const appIdx = src.indexOf('const handleAdminApproveTournamentPayment');
+    assert.ok(appIdx > 0, 'Debe existir handleAdminApproveTournamentPayment');
+    const appBlock = src.slice(appIdx, appIdx + 2400);
+    assert.ok(appBlock.includes('getTournamentProConfig') && appBlock.includes('nextCategories'), 'Aprobación debe actualizar _pro.categories en la misma escritura');
+    assert.ok(src.includes("patchCloudSettingJson('sponsor_metrics'"), 'Las métricas de sponsors deben vivir en sponsor_metrics sin pisar sponsors_config');
+    assert.ok(src.includes('proShopOrders'), 'Canjes Pro Shop con Gemas deben registrarse en proShopOrders');
+  });
+
+  await runTest('CTR-11', 'cloudService.js persiste Reclamaciones en Supabase + Realtime + patchCloudSettingJson', () => {
+    const src = readRepoFile('src/utils/cloudService.js');
+    assert.ok(src.includes('export async function patchCloudSettingJson'), 'Debe exportar patchCloudSettingJson');
+    assert.ok(src.includes('export async function updateCloudComplaintStatus'), 'Debe exportar updateCloudComplaintStatus');
+    assert.ok(src.includes("table: 'complaints'"), 'subscribeToCloudRealtime debe escuchar la tabla complaints');
+  });
+
   /* ------------------------------------------------------------------------
      RESUMEN FINAL + EXPORTACIÓN A GITHUB STEP SUMMARY
      ------------------------------------------------------------------------ */
