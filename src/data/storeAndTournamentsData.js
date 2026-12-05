@@ -2,7 +2,7 @@ import { ASSETS } from '../components/AppIcons';
 import { APP_CONFIG, CATEGORIES_SCALE, isBetaCleanActive } from './playersAndClubsData';
 
 /* ==========================================================================
-   1. MOTOR MATEMÁTICO DE PRECIOS PRO SHOP (CONSTANTE: 20 GEMAS = S/ 1.00)
+   1. MOTOR MATEMÁTICO DE PRECIOS PRO SHOP (USO INTERNO ADMIN)
    Garantiza proporcionalidad exacta y cero pérdida en cualquier producto.
    ========================================================================== */
 export function calculateProShopPricing(product) {
@@ -55,7 +55,7 @@ export const PROSHOP_PRODUCTS = [
     fallbackImage: ASSETS.proshopRollo,
     priceRegular: 15.0,
     priceVip: 12.0,
-    copayCashPen: 10.0, // 100 Gemas + S/ 10.00 (Ahorro S/ 5.00) | 100% VIP: 300 Gemas
+    copayCashPen: 10.0,
     stock: 28,
     deliveryNote: 'Entrega directa en tu club sede o coordinación por WhatsApp.',
     specs: [
@@ -76,7 +76,7 @@ export const PROSHOP_PRODUCTS = [
     fallbackImage: ASSETS.pelotaClasica,
     priceRegular: 25.0,
     priceVip: 20.0,
-    copayCashPen: 15.0, // 200 Gemas + S/ 15.00 (Ahorro S/ 10.00) | 100% VIP: 500 Gemas
+    copayCashPen: 15.0,
     stock: 19,
     deliveryNote: 'Disponible para recojo inmediato en las 4 sedes aliadas.',
     specs: [
@@ -97,7 +97,7 @@ export const PROSHOP_PRODUCTS = [
     fallbackImage: ASSETS.pelotaVolt,
     priceRegular: 50.0,
     priceVip: 42.0,
-    copayCashPen: 35.0, // 300 Gemas + S/ 35.00 (Ahorro S/ 15.00) | 100% VIP: 1,000 Gemas
+    copayCashPen: 35.0,
     stock: 34,
     featuredTag: 'Más pedido',
     deliveryNote: 'Entrega en club antes de tu partido oficial.',
@@ -119,7 +119,7 @@ export const PROSHOP_PRODUCTS = [
     fallbackImage: ASSETS.proshopRollo,
     priceRegular: 55.0,
     priceVip: 45.0,
-    copayCashPen: 35.0, // 400 Gemas + S/ 35.00 (Ahorro S/ 20.00) | 100% VIP: 1,100 Gemas
+    copayCashPen: 35.0,
     stock: 20,
     featuredTag: 'Top Ventas',
     deliveryNote: 'Recojo y entrega en 24 horas en cualquiera de las sedes.',
@@ -141,7 +141,7 @@ export const PROSHOP_PRODUCTS = [
     fallbackImage: ASSETS.raquetaPro,
     priceRegular: 240.0,
     priceVip: 210.0,
-    copayCashPen: 180.0, // 1,200 Gemas + S/ 180.00 (Ahorro S/ 60.00) | 100% VIP: 4,800 Gemas
+    copayCashPen: 180.0,
     stock: 6,
     deliveryNote: 'Entrega coordinada en 24-48h · Pago Yape / Plin.',
     specs: [
@@ -162,7 +162,7 @@ export const PROSHOP_PRODUCTS = [
     fallbackImage: ASSETS.raquetaPro,
     priceRegular: 650.0,
     priceVip: 580.0,
-    copayCashPen: 500.0, // 3,000 Gemas + S/ 500.00 (Ahorro S/ 150.00) | 100% VIP: 13,000 Gemas
+    copayCashPen: 500.0,
     stock: 3,
     featuredTag: 'Edición Pro',
     deliveryNote: 'Incluye asesoría de grip y tensión ideal antes de entrega.',
@@ -186,7 +186,7 @@ export const PROSHOP_PRODUCTS = [
     fallbackImage: ASSETS.escudoCoach,
     priceRegular: 60.0,
     priceVip: 52.0,
-    copayCashPen: 50.0, // 200 Gemas + S/ 50.00 (Ahorro S/ 10.00) | 100% VIP: 1,200 Gemas
+    copayCashPen: 50.0,
     stock: 50,
     deliveryNote: 'El Coach recibe el 100 % de su tarifa; tus Gemas se compensan internamente.',
     specs: [
@@ -197,7 +197,7 @@ export const PROSHOP_PRODUCTS = [
     ],
   },
 
-  // --- ESCENARIOS GRAND SLAM PARA PERFIL (EXACTAMENTE S/ 5.00 = 100 GEMAS) ---
+  // --- ESCENARIOS GRAND SLAM PARA PERFIL ---
   {
     id: 'scene-arcilla',
     category: 'ESCENARIOS',
@@ -209,7 +209,7 @@ export const PROSHOP_PRODUCTS = [
     image: ASSETS.bgArcilla,
     priceRegular: 5.0,
     priceVip: 5.0,
-    copayCashPen: null, // Canje directo 100 Gemas (5 x 20)
+    copayCashPen: null,
     stock: 999,
     specs: [
       { label: 'Tipo', value: 'Escenario digital permanente para Mi Perfil y Stories' },
@@ -225,10 +225,10 @@ export const PROSHOP_PRODUCTS = [
     studioWhiteBg: false,
     name: 'Escenario Césped Clásico (Hierba Natural)',
     shortDesc: 'Cancha de césped verde natural cortado a franjas de campeonato.',
-    image: ASSETS.bgCesped, // Corregido: césped real (nunca foto de gimnasio)
+    image: ASSETS.bgCesped,
     priceRegular: 5.0,
     priceVip: 5.0,
-    copayCashPen: null, // Corregido: 100 Gemas exactas (5 x 20)
+    copayCashPen: null,
     stock: 999,
     specs: [
       { label: 'Tipo', value: 'Escenario digital permanente para Mi Perfil y Stories' },
@@ -247,7 +247,7 @@ export const PROSHOP_PRODUCTS = [
     image: ASSETS.bgDura,
     priceRegular: 5.0,
     priceVip: 5.0,
-    copayCashPen: null, // 100 Gemas exactas
+    copayCashPen: null,
     stock: 999,
     specs: [
       { label: 'Tipo', value: 'Escenario digital permanente para Mi Perfil y Stories' },
@@ -266,7 +266,7 @@ export const PROSHOP_PRODUCTS = [
     image: ASSETS.bgFinals,
     priceRegular: 5.0,
     priceVip: 5.0,
-    copayCashPen: null, // 100 Gemas exactas
+    copayCashPen: null,
     stock: 999,
     featuredTag: 'Exclusivo',
     specs: [
@@ -286,7 +286,7 @@ export const PROSHOP_PRODUCTS = [
     image: ASSETS.bgPurpuraOscuro,
     priceRegular: 5.0,
     priceVip: 5.0,
-    copayCashPen: null, // 100 Gemas exactas
+    copayCashPen: null,
     stock: 999,
     specs: [
       { label: 'Tipo', value: 'Escenario digital oficial TOTAL TENIS' },
@@ -295,7 +295,7 @@ export const PROSHOP_PRODUCTS = [
     ],
   },
 
-  // --- INSIGNIAS DIGITALES DE PERFIL (EXACTAMENTE S/ 3.00 = 60 GEMAS) ---
+  // --- INSIGNIAS DIGITALES DE PERFIL ---
   {
     id: 'badge-rey-arcilla',
     category: 'INSIGNIAS',
@@ -307,7 +307,7 @@ export const PROSHOP_PRODUCTS = [
     image: ASSETS.badgeReyArcilla,
     priceRegular: 3.0,
     priceVip: 3.0,
-    copayCashPen: null, // 60 Gemas (3 x 20)
+    copayCashPen: null,
     stock: 999,
     specs: [{ label: 'Ubicación', value: 'Visible en tu ficha de perfil y tarjetas de Stories' }],
   },
@@ -322,7 +322,7 @@ export const PROSHOP_PRODUCTS = [
     image: ASSETS.badgeInvicto,
     priceRegular: 3.0,
     priceVip: 3.0,
-    copayCashPen: null, // 60 Gemas
+    copayCashPen: null,
     stock: 999,
     specs: [{ label: 'Ubicación', value: 'Visible en tu ficha de perfil y tarjetas de Stories' }],
   },
@@ -337,7 +337,7 @@ export const PROSHOP_PRODUCTS = [
     image: ASSETS.badgeMataGigantes,
     priceRegular: 3.0,
     priceVip: 3.0,
-    copayCashPen: null, // 60 Gemas
+    copayCashPen: null,
     stock: 999,
     specs: [{ label: 'Ubicación', value: 'Visible en tu ficha de perfil y tarjetas de Stories' }],
   },
@@ -352,7 +352,7 @@ export const PROSHOP_PRODUCTS = [
     image: ASSETS.badgeSaqueCanon,
     priceRegular: 3.0,
     priceVip: 3.0,
-    copayCashPen: null, // 60 Gemas
+    copayCashPen: null,
     stock: 999,
     specs: [{ label: 'Ubicación', value: 'Visible en tu ficha de perfil y tarjetas de Stories' }],
   },
@@ -367,7 +367,7 @@ export const PROSHOP_PRODUCTS = [
     image: ASSETS.badgeVeteranoOro,
     priceRegular: 3.0,
     priceVip: 3.0,
-    copayCashPen: null, // 60 Gemas
+    copayCashPen: null,
     stock: 999,
     specs: [{ label: 'Ubicación', value: 'Visible en tu ficha de perfil y tarjetas de Stories' }],
   },
@@ -458,12 +458,13 @@ export const WEEKLY_TRIVIA_BANK = [
 
 /* ==========================================================================
    4. SEPARACIÓN FINANCIERA ESTRICTA: PREMIOS TRIMESTRALES vs. MASTER TOP 8 ANUAL
+   Base sobria y 100 % editable desde Administración conforme se cierren sponsors.
    ========================================================================== */
 export const SEASON_QUARTERLY_REWARDS = {
   badge: 'CIERRE DE TEMPORADA TRIMESTRAL (4 VECES AL AÑO)',
   title: 'Premios Oficiales al Top 3 de Cada Temporada',
   sustainabilityRule:
-    'Premiación sostenible por categoría cada 3 meses (Ene-Mar, Abr-Jun, Jul-Sep, Oct-Dic). Requisito: mínimo 5 partidos oficiales jugados en la temporada.',
+    'Premiación oficial por categoría cada 3 meses (Ene-Mar, Abr-Jun, Jul-Sep, Oct-Dic). Requisito: mínimo 5 partidos oficiales jugados en la temporada.',
   podium: [
     {
       place: 1,
@@ -471,7 +472,7 @@ export const SEASON_QUARTERLY_REWARDS = {
       accent: 'gold',
       physicalItems: ['Trofeo de Honor Oficial', '1 Tarro de Pelotas Presurizadas'],
       digitalPerk: 'Insignia "Campeón Vigente" durante la siguiente temporada',
-      gemsRangeLabel: '120 a 420 Gemas (según categoría)',
+      gemsRangeLabel: 'Bono oficial en Gemas (según categoría)',
     },
     {
       place: 2,
@@ -479,7 +480,7 @@ export const SEASON_QUARTERLY_REWARDS = {
       accent: 'silver',
       physicalItems: ['Medalla / Trofeo de Honor'],
       digitalPerk: 'Distintivo Podio de Temporada',
-      gemsRangeLabel: '70 a 250 Gemas (según categoría)',
+      gemsRangeLabel: 'Bono oficial en Gemas (según categoría)',
     },
     {
       place: 3,
@@ -487,10 +488,9 @@ export const SEASON_QUARTERLY_REWARDS = {
       accent: 'bronze',
       physicalItems: ['Medalla de Honor'],
       digitalPerk: 'Reconocimiento en Cuadro Oficial',
-      gemsRangeLabel: '40 a 150 Gemas (según categoría)',
+      gemsRangeLabel: 'Bono oficial en Gemas (según categoría)',
     },
   ],
-  // Escalonamiento justo por exigencia de categoría (5ª P vs. 3ª / 2ª)
   categoryGemsScale: CATEGORIES_SCALE.map((c) => ({
     categoryId: c.id,
     categoryName: c.name,
@@ -513,9 +513,9 @@ export const ANNUAL_MASTER_TOP8_REWARDS = {
       trophyImage: ASSETS.trofeoMasterTop8,
       rewards: [
         'Copa Mayor de Maestro TOTAL TENIS',
-        'Raqueta Grafito Competición o Vale Pro Shop S/ 500 (según auspicio)',
-        'Distintivo Vitalicio "Maestro 2026" en perfil',
-        '+1,000 Gemas Oficiales (S/ 50 en tienda)',
+        'Premio mayor oficial y beneficios de auspiciadores del circuito',
+        'Distintivo Vitalicio "Maestro del Año" en perfil',
+        'Bono especial en Gemas Oficiales para Pro Shop',
       ],
     },
     {
@@ -525,8 +525,8 @@ export const ANNUAL_MASTER_TOP8_REWARDS = {
       trophyImage: ASSETS.trofeoCampeonGira,
       rewards: [
         'Trofeo Oficial de Finalista Master',
-        'Raquetero Térmico Pro o Vale Pro Shop S/ 240',
-        '+600 Gemas Oficiales',
+        'Premio oficial de auspiciadores y equipamiento Pro Shop',
+        'Bono especial en Gemas Oficiales',
       ],
     },
     {
@@ -536,17 +536,18 @@ export const ANNUAL_MASTER_TOP8_REWARDS = {
       trophyImage: ASSETS.trofeoCampeonGira,
       rewards: [
         'Trofeo de Honor Master Top 8',
-        'Pack Encordado Completo + 2 Tarros de Pelotas',
-        '+350 Gemas Oficiales',
+        'Pack Encordado Completo + Tarros de Pelotas',
+        'Bono en Gemas Oficiales',
       ],
     },
   ],
 };
 
+/* Lista inicial vacía para que la app muestre únicamente torneos reales en Supabase (cero demos fantasma) */
+export const INITIAL_TOURNAMENTS = [];
+
 /* ==========================================================================
-   5. GENERADOR REAL DE LLAVES DE 16 PARTICIPANTES (DESDE OCTAVOS DE FINAL)
-   16 inscritos -> 8 partidos Octavos -> 4 Cuartos -> 2 Semis -> 1 Gran Final
-   Ronda Consuelo opcional configurable por torneo (activarConsuelo: true|false)
+   5. GENERADOR REAL DE LLAVES DE 16 PARTICIPANTES (COMPATIBILIDAD LEGACY)
    ========================================================================== */
 export function buildBracket16(participants = [], activateConsolation = false) {
   const padded = Array.from({ length: 16 }, (_, idx) => {
@@ -554,7 +555,6 @@ export function buildBracket16(participants = [], activateConsolation = false) {
     return p || { id: `tbd-${idx + 1}`, name: 'Cupo Disponible', club: 'Por definir', seed: idx + 1, isPlaceholder: true };
   });
 
-  // 8 partidos de Octavos de Final (16 jugadores)
   const octavos = Array.from({ length: 8 }, (_, i) => ({
     id: `R16-${i + 1}`,
     round: 'Octavos de Final',
@@ -566,7 +566,6 @@ export function buildBracket16(participants = [], activateConsolation = false) {
     status: padded[i * 2].isPlaceholder || padded[i * 2 + 1].isPlaceholder ? 'PENDING' : 'SCHEDULED',
   }));
 
-  // 4 partidos de Cuartos de Final
   const cuartos = Array.from({ length: 4 }, (_, i) => ({
     id: `QF-${i + 1}`,
     round: 'Cuartos de Final',
@@ -578,7 +577,6 @@ export function buildBracket16(participants = [], activateConsolation = false) {
     status: 'WAITING',
   }));
 
-  // 2 partidos de Semifinales
   const semis = Array.from({ length: 2 }, (_, i) => ({
     id: `SF-${i + 1}`,
     round: 'Semifinales',
@@ -590,7 +588,6 @@ export function buildBracket16(participants = [], activateConsolation = false) {
     status: 'WAITING',
   }));
 
-  // 1 Gran Final
   const finalMatch = [
     {
       id: 'F-1',
@@ -604,7 +601,6 @@ export function buildBracket16(participants = [], activateConsolation = false) {
     },
   ];
 
-  // Ronda Consuelo opcional (solo si el torneo la habilita para los 8 perdedores de Octavos)
   const consuelo = activateConsolation
     ? {
         enabled: true,
@@ -643,236 +639,13 @@ export function buildBracket16(participants = [], activateConsolation = false) {
   return { octavos, cuartos, semis, final: finalMatch, consuelo };
 }
 
-const DEMO_PARTICIPANTS_16 = [
-  { id: 'plr-elias', name: 'Elías Villa', club: 'Country Club', seed: 1, category: '3ª Cat.' },
-  { id: 'plr-andres', name: 'Andrés Quispe', club: 'Club Los Inkas', seed: 16, category: '5ª P' },
-  { id: 'plr-diego', name: 'Diego Torres', club: 'Tauro Tenis', seed: 8, category: '4ª Cat.' },
-  { id: 'plr-carlos', name: 'Carlos Méndez', club: 'Tauro Tenis', seed: 9, category: '5ª A' },
-  { id: 'plr-alejandro', name: 'Alejandro Santiváñez', club: 'Acad. Romina Cutipa', seed: 4, category: '3ª Cat.' },
-  { id: 'plr-sofia', name: 'Sofía Lazo', club: 'Club Los Inkas', seed: 13, category: '5ª B' },
-  { id: 'plr-pablo', name: 'Pablo Samaniego', club: 'Country Club', seed: 5, category: '4ª Cat.' },
-  { id: 'plr-valeria', name: 'Valeria Paredes', club: 'Acad. Romina Cutipa', seed: 12, category: '5ª A' },
-  { id: 'plr-mateo', name: 'Mateo Villavicencio', club: 'Country Club', seed: 3, category: '3ª Cat.' },
-  { id: 'guest-1', name: 'Sebastián Ruiz', club: 'Country Club', seed: 14, category: '4ª Cat.' },
-  { id: 'guest-2', name: 'Renato Paredes', club: 'Tauro Tenis', seed: 6, category: '4ª Cat.' },
-  { id: 'guest-3', name: 'Jorge Salcedo', club: 'Club Los Inkas', seed: 11, category: '5ª A' },
-  { id: 'guest-4', name: 'Gonzalo Meza', club: 'Country Club', seed: 7, category: '4ª Cat.' },
-  { id: 'guest-5', name: 'Luis Ávila', club: 'Acad. Romina Cutipa', seed: 10, category: '5ª A' },
-  { id: 'guest-6', name: 'Keny Huamán', club: 'Tauro Tenis', seed: 15, category: '5ª B' },
-  { id: 'plr-rodrigo', name: 'Rodrigo Quispe', club: 'Country Club', seed: 2, category: '3ª Cat.' },
-];
-
-/* ==========================================================================
-   6. GIRA DE TORNEOS OFICIALES (FOTOS ÚNICAS · OCTAVOS · COLLAGE DE PREMIOS)
-   ========================================================================== */
 export function getInitialTournaments() {
-  const clean = isBetaCleanActive();
-  const sampleParticipants = clean ? [] : DEMO_PARTICIPANTS_16;
-  const sampleBracketOpen = buildBracket16(sampleParticipants, true);
-  const sampleBracketNoConsolation = buildBracket16(sampleParticipants.slice(0, 10), false);
-
-  // En modo demo, marcamos un par de resultados reales en Octavos para que el cuadro cobre vida
-  if (!clean && sampleBracketOpen.octavos.length === 8) {
-    sampleBracketOpen.octavos[0].score = '6-2, 6-3';
-    sampleBracketOpen.octavos[0].winnerId = 'plr-elias';
-    sampleBracketOpen.octavos[0].status = 'FINISHED';
-    sampleBracketOpen.cuartos[0].playerA = sampleBracketOpen.octavos[0].playerA;
-
-    sampleBracketOpen.octavos[1].score = '6-4, 7-5';
-    sampleBracketOpen.octavos[1].winnerId = 'plr-diego';
-    sampleBracketOpen.octavos[1].status = 'FINISHED';
-    sampleBracketOpen.cuartos[0].playerB = sampleBracketOpen.octavos[1].playerA;
-    sampleBracketOpen.cuartos[0].status = 'SCHEDULED';
-
-    sampleBracketOpen.octavos[3].score = '6-3, 4-6, [10-8]';
-    sampleBracketOpen.octavos[3].winnerId = 'plr-pablo';
-    sampleBracketOpen.octavos[3].status = 'FINISHED';
-    sampleBracketOpen.cuartos[1].playerB = sampleBracketOpen.octavos[3].playerA;
-  }
-
-  return [
-    {
-      id: 'trn-master-top8',
-      isMasterTop8: true,
-      allowRegistration: false, // Prohibido pagar o inscribirse manualmente
-      adminOnlyUpdate: true,
-      name: 'Torneo de Maestros · Master Top 8',
-      edition: 'Gran Final Anual · 1 vez al año',
-      dateRange: '12 – 20 DIC 2026',
-      clubId: 'club-country',
-      clubName: 'Sede Rotativa · 4 Clubes Aliados',
-      surface: 'Arcilla (Polvo de Ladrillo)',
-      cover: ASSETS.torneoMasterTop8,
-      trophyImage: ASSETS.trofeoMasterTop8,
-      status: 'RACE_ACTIVE',
-      statusLabel: 'Carrera Clasificatoria Activa',
-      drawSize: 8,
-      activarConsuelo: false,
-      entryFeeRegular: 0,
-      entryFeeVip: 0,
-      categories: ['3ª / 2ª Cat.', '4ª Cat.', '5ª A', '5ª B', '5ª P', 'Damas'],
-      formatSummary:
-        'Exclusivo por mérito deportivo. Clasifican los 8 primeros de la Suma de Temporadas: 2 Grupos de 4 (todos contra todos) + Semifinales + Gran Final.',
-      prizesCollage: {
-        championTrophy: 'Copa Mayor de Maestro',
-        cashPen: 500,
-        cashNote: 'Efectivo o Vale Pro Shop (según auspicio anual)',
-        proShopBonus: 'Raqueta Grafito Competición + Raquetero Finalista',
-        gemsChampion: 1000,
-        gemsFinalist: 600,
-        pointsChampion: '+350 PTS Oficiales',
-      },
-      participants: [],
-      bracket: null,
-    },
-    {
-      id: 'trn-abierto-huancas',
-      isMasterTop8: false,
-      allowRegistration: true,
-      adminOnlyUpdate: false,
-      name: 'Abierto Country Club Los Huancas',
-      edition: 'Gira Oficial · Temporada 4',
-      dateRange: '21 – 29 NOV 2026',
-      clubId: 'club-country',
-      clubName: 'Country Club Los Huancas',
-      surface: 'Arcilla (Polvo de Ladrillo)',
-      cover: ASSETS.torneoApertura,
-      trophyImage: ASSETS.trofeoCampeonGira,
-      status: 'IN_PROGRESS',
-      statusLabel: 'En Juego · Octavos de Final',
-      drawSize: 16,
-      activarConsuelo: true, // Ronda Consuelo activada en este torneo
-      entryFeeRegular: 60,
-      entryFeeVip: 48,
-      categories: ['3ª Cat.', '4ª Cat.', '5ª A', '5ª B', 'Damas'],
-      formatSummary:
-        'Cuadro de 16 jugadores arrancando en Octavos de Final (8 partidos) con Ronda Consuelo habilitada para quienes caen en primera ronda.',
-      prizesCollage: {
-        championTrophy: 'Trofeo Oficial + Medalla Finalista',
-        cashPen: 300,
-        cashNote: 'Premio en efectivo a repartir (Campeón S/ 200 · Finalista S/ 100)',
-        proShopBonus: '2 Tarros de Pelotas + Encordado Pro',
-        gemsChampion: 500,
-        gemsFinalist: 250,
-        pointsChampion: '+250 PTS Oficiales',
-      },
-      participants: sampleParticipants,
-      bracket: sampleBracketOpen,
-    },
-    {
-      id: 'trn-altura-tambo',
-      isMasterTop8: false,
-      allowRegistration: true,
-      adminOnlyUpdate: false,
-      name: 'Abierto de Altura · San Carlos',
-      edition: 'Torneo Oficial Singles',
-      dateRange: '05 – 13 DIC 2026',
-      clubId: 'club-romina',
-      clubName: 'Academia de Tenis Romina Cutipa',
-      surface: 'Arcilla (Polvo de Ladrillo)',
-      cover: ASSETS.torneoAltura,
-      trophyImage: ASSETS.trofeoCampeonGira,
-      status: 'OPEN',
-      statusLabel: 'Inscripciones Abiertas',
-      drawSize: 16,
-      activarConsuelo: false, // Opcional desactivada para controlar costo de canchas
-      entryFeeRegular: 55,
-      entryFeeVip: 45,
-      categories: ['4ª Cat.', '5ª A', '5ª B', '5ª P', 'Damas'],
-      formatSummary:
-        'Eliminación directa de 16 participantes desde Octavos de Final. Sin ronda consuelo para concentrar la bolsa de premios en el cuadro principal.',
-      prizesCollage: {
-        championTrophy: 'Trofeo de Campeón + Medallas',
-        cashPen: 250,
-        cashNote: 'Efectivo directo al Campeón y Finalista',
-        proShopBonus: 'Tarro de Pelotas + Pack Overgrips',
-        gemsChampion: 400,
-        gemsFinalist: 200,
-        pointsChampion: '+220 PTS Oficiales',
-      },
-      participants: clean ? [] : sampleParticipants.slice(0, 10),
-      bracket: sampleBracketNoConsolation,
-    },
-    {
-      id: 'trn-dobles-valle',
-      isMasterTop8: false,
-      allowRegistration: true,
-      adminOnlyUpdate: false,
-      name: 'Copa Dobles del Valle',
-      edition: 'Especial Parejas & Mixtos',
-      dateRange: '19 – 20 DIC 2026',
-      clubId: 'club-tauro',
-      clubName: 'Club Tauro Tenis',
-      surface: 'Arcilla (Polvo de Ladrillo)',
-      cover: ASSETS.torneoDoblesValle,
-      trophyImage: ASSETS.trofeoCampeonGira,
-      status: 'OPEN',
-      statusLabel: 'Cupos Disponibles',
-      drawSize: 16,
-      activarConsuelo: false,
-      entryFeeRegular: 45,
-      entryFeeVip: 36,
-      categories: ['Dobles Varones', 'Dobles Damas', 'Dobles Mixtos'],
-      formatSummary:
-        'Torneo de fin de semana a 16 parejas (Octavos, Cuartos, Semis y Final) con hidratación y premiación el domingo por la tarde.',
-      prizesCollage: {
-        championTrophy: 'Doble Trofeo Campeones',
-        cashPen: 200,
-        cashNote: 'Bolsa en efectivo para la pareja campeona',
-        proShopBonus: '2 Tarros de Pelotas + Vales de Cancha',
-        gemsChampion: 350,
-        gemsFinalist: 180,
-        pointsChampion: '+180 PTS Oficiales',
-      },
-      participants: clean ? [] : sampleParticipants.slice(0, 8),
-      bracket: buildBracket16(clean ? [] : sampleParticipants.slice(0, 8), false),
-    },
-  ];
+  return [];
 }
 
-/* ==========================================================================
-   7. SALÓN DE LA FAMA (CUADRO HISTÓRICO INMUTABLE) Y COMUNICADOS OFICIALES
-   ========================================================================== */
 export function getInitialHallOfFame() {
   if (isBetaCleanActive()) return [];
-  return [
-    {
-      id: 'hof-t3-3a',
-      seasonLabel: 'Temporada 3 · 2026',
-      category: '3ª Categoría',
-      championName: 'Elías Villa',
-      clubName: 'Country Club Los Huancas',
-      avatar: ASSETS.loginPoster,
-      wins: 11,
-      losses: 1,
-      effectiveness: '91.6%',
-      pointsAtClose: 4610,
-    },
-    {
-      id: 'hof-t3-4a',
-      seasonLabel: 'Temporada 3 · 2026',
-      category: '4ª Categoría',
-      championName: 'Pablo Samaniego',
-      clubName: 'Country Club Los Huancas',
-      avatar: ASSETS.poolTenistaAccion,
-      wins: 9,
-      losses: 2,
-      effectiveness: '81.8%',
-      pointsAtClose: 3030,
-    },
-    {
-      id: 'hof-t3-damas',
-      seasonLabel: 'Temporada 3 · 2026',
-      category: 'Damas Oficial',
-      championName: 'Valeria Paredes',
-      clubName: 'Academia de Tenis Romina Cutipa',
-      avatar: ASSETS.bienvenidaClaro,
-      wins: 8,
-      losses: 2,
-      effectiveness: '80.0%',
-      pointsAtClose: 2610,
-    },
-  ];
+  return [];
 }
 
 export const INITIAL_ANNOUNCEMENTS = [
@@ -881,7 +654,7 @@ export const INITIAL_ANNOUNCEMENTS = [
     tag: 'COMUNICADO OFICIAL',
     date: '19 Nov 2026',
     title: 'Bienvenido a la nueva plataforma TOTAL TENIS',
-    body: 'Estrenamos nueva identidad oficial, marcadores en cancha con Juez opcional, tienda Pro Shop con tasa exacta (20 Gemas = S/ 1.00) y Portal Aliados para Clubes y Coaches.',
+    body: 'Estrenamos nueva identidad oficial, marcadores en cancha con Árbitro opcional, tienda Pro Shop con beneficios en Gemas y Portal Aliados para Clubes y Coaches.',
     highlight: 'emerald',
   },
   {
