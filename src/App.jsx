@@ -17,6 +17,7 @@ import {
   dbToTournament,
   deleteCloudChallenge,
   deleteCloudPlayer,
+  deleteCloudTournament,
   fetchAllCloudState,
   fetchPlayerGemLedger,
   formatPeruDate,
@@ -30,6 +31,7 @@ import {
   normalizePeruPhone,
   onCloudAuthStateChange,
   patchCloudSettingJson,
+  patchCloudTournamentAtomic,
   purgeDemoPlayers,
   requestPushPermission,
   runWithLock,
@@ -57,7 +59,7 @@ import {
   triggerHaptic,
 } from './components/AppIcons';
 import { RetosDisputeModal, calculateMatchVictoryGems, formatDynamicDateAndTime } from './components/RetosParts';
-import { getTournamentProConfig } from './components/TorneosProParts';
+import { evaluateCategoryEligibility, getTournamentProConfig, isPrivateTournament } from './components/TorneosProParts';
 import { getActiveOpenCourtSlots } from './components/RetosExtraParts';
 import {
   applyWeeklyGemsCap,
@@ -222,6 +224,21 @@ function readPrivateRoomCodeFromUrl() {
     return String(code).trim().toUpperCase();
   } catch {
     return '';
+  }
+}
+
+function readTournamentDeepLinkFromUrl() {
+  if (typeof window === 'undefined') return { tournamentId: null, categoryId: null };
+  try {
+    const params = new URLSearchParams(window.location.search || '');
+    const tid = params.get('torneo') || params.get('tournament') || '';
+    const cid = params.get('cat') || params.get('category') || '';
+    return {
+      tournamentId: tid ? String(tid).trim() : null,
+      categoryId: cid ? String(cid).trim() : null,
+    };
+  } catch {
+    return { tournamentId: null, categoryId: null };
   }
 }
 
@@ -532,12 +549,19 @@ export default function App() {
     }
   });
   const [activeTab, setActiveTab] = useState(() =>
-    readPrivateRoomCodeFromUrl() ? 'torneos' : APP_RUNTIME_CONFIG.defaultTab
+    readPrivateRoomCodeFromUrl() || readTournamentDeepLinkFromUrl().tournamentId
+      ? 'torneos'
+      : APP_RUNTIME_CONFIG.defaultTab
   );
   const [torneosInitialSubTab, setTorneosInitialSubTab] = useState(() =>
     readPrivateRoomCodeFromUrl() ? 'privadas' : 'gira'
   );
-  const [deepLinkTournamentId, setDeepLinkTournamentId] = useState(null);
+  const [deepLinkTournamentId, setDeepLinkTournamentId] = useState(
+    () => readTournamentDeepLinkFromUrl().tournamentId
+  );
+  const [deepLinkCategoryId, setDeepLinkCategoryId] = useState(
+    () => readTournamentDeepLinkFromUrl().categoryId
+  );
   const [deepLinkPrivateCode, setDeepLinkPrivateCode] = useState(() => readPrivateRoomCodeFromUrl());
   const [previewEventAnnouncement, setPreviewEventAnnouncement] = useState(null);
   const [eventAnnouncementOpen, setEventAnnouncementOpen] = useState(false);
@@ -836,7 +860,7 @@ export default function App() {
           if (cloudData.clubs?.length) setClubs(cloudData.clubs);
           if (cloudData.coaches?.length) setCoaches(cloudData.coaches);
           if (Array.isArray(cloudData.challenges)) setChallenges(cloudData.challenges);
-          if (cloudData.tournaments?.length) setTournaments(cloudData.tournaments);
+          if (Array.isArray(cloudData.tournaments)) setTournaments(cloudData.tournaments);
           if (cloudData.products?.length) setProducts(cloudData.products);
           if (Array.isArray(cloudData.complaints)) setComplaints(cloudData.complaints);
           if (cloudData.seasonSnapshots?.seasons?.length) {
@@ -1242,7 +1266,10 @@ export default function App() {
   ]);
 
   const activeTournamentsCount = useMemo(
-    () => tournaments.filter((t) => t.status === 'OPEN' || t.status === 'IN_PLAY').length,
+    () =>
+      tournaments.filter(
+        (t) => !isPrivateTournament(t) && (t.status === 'OPEN' || t.status === 'IN_PLAY')
+      ).length,
     [tournaments]
   );
 
@@ -2374,10 +2401,25 @@ export default function App() {
         playersMap[p.id] = p;
       });
       const pro = getTournamentProConfig(target, playersMap);
-      const pickedIds =
+      const playerObj = playersMap[playerId] || null;
+      const rawPickedIds =
         Array.isArray(categoryIds) && categoryIds.length > 0
           ? categoryIds
           : [pro.categories[0]?.id || 'cat-main'];
+
+      const pickedIds = rawPickedIds.filter((cid) => {
+        const catObj = pro.categories.find((c) => c.id === cid);
+        if (!catObj) return false;
+        return evaluateCategoryEligibility(catObj, playerObj, target, playersMap).allowed;
+      });
+
+      if (pickedIds.length === 0) {
+        showToast(
+          'No puedes inscribirte en categorías inferiores a tu ranking, llenas o ya sorteadas.',
+          'warning'
+        );
+        return;
+      }
 
       const nextCategories = pro.categories.map((c) =>
         pickedIds.includes(c.id)
@@ -2447,8 +2489,24 @@ export default function App() {
           }
         }
 
+        const blockedCats = pro.categories.filter((c) => {
+          if (!targetCatIds.includes(c.id)) return false;
+          const validCount = (c.participantsIds || []).filter((id) => Boolean(playersMap[id])).length;
+          return Boolean(c.drawLocked) || validCount >= (Number(c.drawSize) || Number(target.drawSize) || 16);
+        });
+        if (blockedCats.length === targetCatIds.length && blockedCats.length > 0) {
+          showToast(
+            `No se pudo aprobar: ${blockedCats.map((c) => c.label).join(', ')} ya está llena o sorteada.`,
+            'warning'
+          );
+          return;
+        }
+        const allowedApproveIds = targetCatIds.filter(
+          (cid) => !blockedCats.some((b) => b.id === cid)
+        );
+
         const nextCategories = pro.categories.map((c) => {
-          if (!targetCatIds.includes(c.id)) return c;
+          if (!allowedApproveIds.includes(c.id)) return c;
           return {
             ...c,
             pendingPaymentIds: (c.pendingPaymentIds || []).filter((id) => id !== playerId),
@@ -2516,6 +2574,67 @@ export default function App() {
     [showToast]
   );
 
+  const handleAdminRejectTournamentPayment = useCallback(
+    async (tournamentId, playerId, specificCategoryId = null) => {
+      if (!tournamentId || !playerId) return;
+      await runWithLock(`reject-tourney-${tournamentId}-${playerId}`, async () => {
+        const target = tournamentsRef.current.find((t) => t.id === tournamentId);
+        if (!target) return;
+
+        const playersMap = {};
+        (playersRef.current || []).forEach((p) => {
+          playersMap[p.id] = p;
+        });
+        const pro = getTournamentProConfig(target, playersMap);
+
+        const nextCategories = pro.categories.map((c) => {
+          if (specificCategoryId && c.id !== specificCategoryId) return c;
+          return {
+            ...c,
+            pendingPaymentIds: (c.pendingPaymentIds || []).filter((id) => id !== playerId),
+          };
+        });
+
+        const remainingPending = Array.from(
+          new Set(nextCategories.flatMap((c) => c.pendingPaymentIds || []))
+        );
+
+        const updated = {
+          ...target,
+          pendingPaymentIds: remainingPending,
+          bracketResults: {
+            ...(target.bracketResults || {}),
+            _pro: {
+              ...pro,
+              categories: nextCategories,
+            },
+          },
+        };
+
+        tournamentsRef.current = tournamentsRef.current.map((t) =>
+          t.id === tournamentId ? updated : t
+        );
+        setTournaments(tournamentsRef.current);
+
+        try {
+          await upsertCloudTournament(updated);
+          sendPushNotification({
+            targetPlayerIds: resolvePushRecipients([playerId], playersRef.current),
+            title: 'Actualización de inscripción',
+            message: `Tu solicitud en ${target.name} no pudo ser validada. Escríbenos por WhatsApp si necesitas reenviar tu constancia.`,
+            path: '/',
+          });
+        } catch (err) {
+          console.error('[TOTAL TENIS] Error rechazando inscripción:', err);
+          showToast('Error actualizando el rechazo en Supabase.', 'warning');
+          return;
+        }
+        showToast('Solicitud de pago rechazada y retirada de pendientes.', 'info');
+      });
+    },
+    [showToast]
+  );
+
   const handleAdminUpdateBracketResult = useCallback(
     async (tournamentId, matchId, resultObj) => {
       const target = tournamentsRef.current.find((t) => t.id === tournamentId);
@@ -2537,16 +2656,177 @@ export default function App() {
     []
   );
 
-  const handleSaveTournament = useCallback(async (updatedTournament) => {
-    if (!updatedTournament?.id) return;
-    tournamentsRef.current = mergeListById(tournamentsRef.current, updatedTournament, true);
-    setTournaments(tournamentsRef.current);
-    try {
-      await upsertCloudTournament(updatedTournament);
-    } catch (err) {
-      console.error('[TOTAL TENIS] Error guardando torneo/sala:', err);
-    }
-  }, []);
+  const handleSaveTournament = useCallback(
+    async (updatedTournament) => {
+      if (!updatedTournament?.id) return;
+      const prevList = tournamentsRef.current;
+      tournamentsRef.current = mergeListById(prevList, updatedTournament, true);
+      setTournaments(tournamentsRef.current);
+      try {
+        await upsertCloudTournament(updatedTournament);
+      } catch (err) {
+        console.error('[TOTAL TENIS] Error guardando torneo/sala:', err);
+        tournamentsRef.current = prevList;
+        setTournaments(prevList);
+        showToast('Sin señal: no se pudo guardar el cambio en la nube. Intenta de nuevo.', 'warning');
+      }
+    },
+    [showToast]
+  );
+
+  const handleDeleteTournament = useCallback(
+    async (tournamentId) => {
+      if (!tournamentId) return;
+      const prevList = tournamentsRef.current;
+      tournamentsRef.current = prevList.filter((t) => t.id !== tournamentId);
+      setTournaments(tournamentsRef.current);
+      try {
+        await deleteCloudTournament(tournamentId);
+      } catch (err) {
+        console.error('[TOTAL TENIS] Error eliminando torneo/sala:', err);
+        tournamentsRef.current = prevList;
+        setTournaments(prevList);
+        showToast('No se pudo eliminar en Supabase. Revisa tu conexión.', 'warning');
+      }
+    },
+    [showToast]
+  );
+
+  const handleCancelTournamentInscription = useCallback(
+    async (tournamentId, playerId) => {
+      if (!tournamentId || !playerId) return;
+      await runWithLock(`cancel-tourney-${tournamentId}-${playerId}`, async () => {
+        try {
+          const updated = await patchCloudTournamentAtomic(
+            tournamentId,
+            (base) => {
+              const pro = getTournamentProConfig(base);
+              const nextCats = pro.categories.map((c) => ({
+                ...c,
+                pendingPaymentIds: (c.pendingPaymentIds || []).filter((id) => id !== playerId),
+              }));
+              const allPending = Array.from(
+                new Set(nextCats.flatMap((c) => c.pendingPaymentIds || []))
+              );
+              return {
+                ...base,
+                pendingPaymentIds: allPending,
+                bracketResults: {
+                  ...(base.bracketResults || {}),
+                  _pro: { ...pro, categories: nextCats },
+                },
+              };
+            },
+            tournamentsRef.current.find((t) => t.id === tournamentId) || null
+          );
+          if (updated) {
+            tournamentsRef.current = mergeListById(tournamentsRef.current, updated, true);
+            setTournaments(tournamentsRef.current);
+          }
+          showToast('Solicitud de inscripción cancelada.', 'info');
+        } catch (err) {
+          console.error('[TOTAL TENIS] Error cancelando inscripción:', err);
+          showToast('No se pudo cancelar en la nube. Intenta otra vez.', 'warning');
+        }
+      });
+    },
+    [showToast]
+  );
+
+  // Motor oficial de Puntos ELO + Bono de Gemas (Campeón/Finalista sin tope semanal #4, #77)
+  const handleTournamentMatchOfficialResult = useCallback(
+    async ({
+      tournamentId,
+      tournamentName,
+      categoryLabel,
+      matchKey,
+      isFinal,
+      isWalkover,
+      winnerId,
+      loserId,
+      scoreSummary,
+      gemRewards,
+    }) => {
+      if (!tournamentId || !matchKey || !winnerId || !loserId) return;
+      await runWithLock(`tourney-res-${tournamentId}-${matchKey}`, async () => {
+        const winPl = playersRef.current.find((p) => p.id === winnerId);
+        const losPl = playersRef.current.find((p) => p.id === loserId);
+        if (!winPl || !losPl) return;
+
+        // 1. ELO oficial por partido jugado (W.O. no altera ELO ni calibración)
+        let deltaWin = 0;
+        let deltaLos = 0;
+        if (!isWalkover) {
+          const ptsWin = Number(winPl.points) || 1000;
+          const ptsLos = Number(losPl.points) || 1000;
+          const expectedWin = 1 / (1 + Math.pow(10, (ptsLos - ptsWin) / 400));
+          const kFactor = 32;
+          deltaWin = Math.max(8, Math.min(48, Math.round(kFactor * (1 - expectedWin))));
+          deltaLos = -Math.max(6, Math.min(36, Math.round(deltaWin * 0.78)));
+        }
+
+        const champGems = isFinal ? Math.max(0, Number(gemRewards?.champion) || 0) : 0;
+        const finalGems = isFinal ? Math.max(0, Number(gemRewards?.finalist) || 0) : 0;
+
+        const nextWin = {
+          ...winPl,
+          points: Math.max(0, (Number(winPl.points) || 0) + deltaWin),
+          wins: (Number(winPl.wins) || 0) + (isWalkover ? 0 : 1),
+          streak: isWalkover ? Number(winPl.streak) || 0 : (Number(winPl.streak) || 0) + 1,
+          calibrationPlayed:
+            (Number(winPl.calibrationPlayed) || 0) + (isWalkover ? 0 : 1),
+          gems: (Number(winPl.gems) || 0) + champGems,
+        };
+        const nextLos = {
+          ...losPl,
+          points: Math.max(0, (Number(losPl.points) || 0) + deltaLos),
+          losses: (Number(losPl.losses) || 0) + (isWalkover ? 0 : 1),
+          streak: isWalkover ? Number(losPl.streak) || 0 : 0,
+          calibrationPlayed:
+            (Number(losPl.calibrationPlayed) || 0) + (isWalkover ? 0 : 1),
+          gems: (Number(losPl.gems) || 0) + finalGems,
+        };
+
+        playersRef.current = playersRef.current.map((p) =>
+          p.id === nextWin.id ? nextWin : p.id === nextLos.id ? nextLos : p
+        );
+        setPlayers(playersRef.current);
+
+        try {
+          await Promise.all([upsertCloudPlayer(nextWin), upsertCloudPlayer(nextLos)]);
+          if (champGems > 0) {
+            insertGemLedgerEntry({
+              playerId: nextWin.id,
+              type: 'EARN',
+              amount: champGems,
+              title: `Campeón ${categoryLabel || 'Torneo'} · ${tournamentName}`,
+              detail: `Premio oficial de podio (${scoreSummary})`,
+            }).catch(() => {});
+          }
+          if (finalGems > 0) {
+            insertGemLedgerEntry({
+              playerId: nextLos.id,
+              type: 'EARN',
+              amount: finalGems,
+              title: `Finalista ${categoryLabel || 'Torneo'} · ${tournamentName}`,
+              detail: `Premio oficial de podio (${scoreSummary})`,
+            }).catch(() => {});
+          }
+          sendPushNotification({
+            targetPlayerIds: resolvePushRecipients([winnerId], playersRef.current),
+            title: isFinal ? `🏆 ¡Campeón de ${categoryLabel}!` : '🎾 ¡Avanzaste en la llave!',
+            message: isFinal
+              ? `Ganaste ${tournamentName} (${scoreSummary})${deltaWin ? ` · +${deltaWin} pts` : ''}${champGems ? ` · +${champGems} 💎` : ''}.`
+              : `Victoria validada en ${tournamentName} (${scoreSummary})${deltaWin ? ` · +${deltaWin} pts` : ''}.`,
+            path: '/',
+          }).catch(() => {});
+        } catch (err) {
+          console.error('[TOTAL TENIS] Error acreditando ELO/Gemas de torneo:', err);
+        }
+      });
+    },
+    []
+  );
 
   const persistSponsorsMetaPatch = useCallback(async (patchObj) => {
     const baseSp = normalizeSponsorsConfig(sponsorsConfigRef.current);
@@ -3870,8 +4150,8 @@ export default function App() {
 
             {activeTab === 'torneos' && (
               <TorneosView
-                players={activePlayers}
-                clubs={activeClubs}
+                players={players}
+                clubs={clubs}
                 tournaments={tournaments}
                 seasonSnapshots={seasonSnapshots}
                 currentUser={currentUser}
@@ -3880,21 +4160,33 @@ export default function App() {
                 theme={theme}
                 sunlightMode={sunlightMode}
                 eventAnnouncement={sponsorsConfig?.eventAnnouncement || null}
+                sponsorsConfig={sponsorsConfig}
                 deepLinkTournamentId={deepLinkTournamentId}
+                deepLinkCategoryId={deepLinkCategoryId}
                 deepLinkPrivateCode={deepLinkPrivateCode}
                 onConsumeTournamentDeepLink={() => {
                   setDeepLinkTournamentId(null);
+                  setDeepLinkCategoryId(null);
                   setDeepLinkPrivateCode('');
-                  if (typeof window !== 'undefined' && window.location.search.includes('sala=')) {
+                  if (
+                    typeof window !== 'undefined' &&
+                    (window.location.search.includes('sala=') ||
+                      window.location.search.includes('torneo='))
+                  ) {
                     window.history.replaceState(null, '', window.location.pathname);
                   }
                 }}
                 onRequestTournamentInscription={handleRequestTournamentInscription}
+                onCancelTournamentInscription={handleCancelTournamentInscription}
                 onAdminApproveInscription={handleAdminApproveTournamentPayment}
+                onAdminRejectInscription={handleAdminRejectTournamentPayment}
                 onAdminUpdateBracketResult={handleAdminUpdateBracketResult}
+                onTournamentMatchOfficialResult={handleTournamentMatchOfficialResult}
                 onSaveTournament={handleSaveTournament}
+                onDeleteTournament={handleDeleteTournament}
                 onSaveEventAnnouncement={handleSaveEventAnnouncement}
                 onPreviewEventAnnouncement={(draft) => setPreviewEventAnnouncement(draft)}
+                onSaveMasterRewards={(cfg) => persistSponsorsMetaPatch({ masterRewardsConfig: cfg })}
                 onOpenPlayerProfile={(p) => setInspectPlayerId(p.id)}
                 onOpenHeadToHead={(rival) =>
                   setH2hModal({ open: true, playerA: currentUser, playerB: rival })
@@ -4560,8 +4852,38 @@ export default function App() {
             clearSavedLocalSession();
             setCurrentUserId(null);
           }
+          // Limpiar al jugador eliminado de solicitudes pendientes y categorías aún no sorteadas (#39)
+          const touchedTourneys = [];
+          tournamentsRef.current = tournamentsRef.current.map((t) => {
+            const pro = getTournamentProConfig(t);
+            let changed = false;
+            const nextCats = pro.categories.map((c) => {
+              const hasPend = (c.pendingPaymentIds || []).includes(pid);
+              const hasPart = !c.drawLocked && (c.participantsIds || []).includes(pid);
+              if (!hasPend && !hasPart) return c;
+              changed = true;
+              return {
+                ...c,
+                pendingPaymentIds: (c.pendingPaymentIds || []).filter((id) => id !== pid),
+                participantsIds: hasPart
+                  ? (c.participantsIds || []).filter((id) => id !== pid)
+                  : c.participantsIds,
+              };
+            });
+            if (!changed) return t;
+            const updatedT = {
+              ...t,
+              participantsIds: Array.from(new Set(nextCats.flatMap((c) => c.participantsIds || []))),
+              pendingPaymentIds: Array.from(new Set(nextCats.flatMap((c) => c.pendingPaymentIds || []))),
+              bracketResults: { ...(t.bracketResults || {}), _pro: { ...pro, categories: nextCats } },
+            };
+            touchedTourneys.push(updatedT);
+            return updatedT;
+          });
+          if (touchedTourneys.length > 0) setTournaments(tournamentsRef.current);
           try {
             await deleteCloudPlayer(pid);
+            await Promise.all(touchedTourneys.map((ut) => upsertCloudTournament(ut)));
           } catch (err) {
             console.error('[TOTAL TENIS] Error eliminando jugador:', err);
           }
@@ -4578,8 +4900,14 @@ export default function App() {
         }}
         onAdminApproveVip={handleAdminApproveVip}
         onAdminApproveTournamentPayment={handleAdminApproveTournamentPayment}
+        onAdminRejectTournamentPayment={handleAdminRejectTournamentPayment}
+        onOpenOfficialTournamentCreator={() => {
+          setAdminModalOpen(false);
+          handleOpenTournamentsAt('gira');
+        }}
         onAdminCreateTournament={async (newT) => {
-          setTournaments((prev) => [newT, ...prev]);
+          tournamentsRef.current = [newT, ...tournamentsRef.current];
+          setTournaments(tournamentsRef.current);
           try {
             await upsertCloudTournament(newT);
           } catch (err) {
