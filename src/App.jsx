@@ -10,6 +10,7 @@ import {
   createTuteladoProfile,
   dbToChallenge,
   dbToClub,
+  dbToComplaint,
   dbToCoach,
   dbToPlayer,
   dbToProduct,
@@ -28,6 +29,7 @@ import {
   linkOneSignalUser,
   normalizePeruPhone,
   onCloudAuthStateChange,
+  patchCloudSettingJson,
   purgeDemoPlayers,
   requestPushPermission,
   runWithLock,
@@ -38,6 +40,7 @@ import {
   submitOfficialComplaintRpc,
   submitWeatherReportRpc,
   subscribeToCloudRealtime,
+  updateCloudComplaintStatus,
   updateCloudPassword,
   uploadCompressedMedia,
   upsertCloudChallenge,
@@ -54,6 +57,7 @@ import {
   triggerHaptic,
 } from './components/AppIcons';
 import { RetosDisputeModal, calculateMatchVictoryGems, formatDynamicDateAndTime } from './components/RetosParts';
+import { getTournamentProConfig } from './components/TorneosProParts';
 import { getActiveOpenCourtSlots } from './components/RetosExtraParts';
 import {
   applyWeeklyGemsCap,
@@ -464,6 +468,7 @@ export default function App() {
   const toastTimerRef = useRef(null);
   const playersRef = useRef([]);
   const challengesRef = useRef([]);
+  const tournamentsRef = useRef([]);
   const seasonAutoCloseKeyRef = useRef('');
   const liveScoreSyncTimersRef = useRef(new Map());
 
@@ -577,6 +582,10 @@ export default function App() {
   }, [challenges]);
 
   useEffect(() => {
+    tournamentsRef.current = tournaments;
+  }, [tournaments]);
+
+  useEffect(() => {
     sponsorsConfigRef.current = sponsorsConfig;
     if (sponsorsConfig) writeCachedSponsorsConfig(sponsorsConfig);
   }, [sponsorsConfig]);
@@ -598,7 +607,18 @@ export default function App() {
     const nextCfg = { ...base, campaigns: nextCampaigns };
     setSponsorsConfig(nextCfg);
     writeCachedSponsorsConfig(nextCfg);
-    saveCloudSetting('sponsors_config', nextCfg).catch(() => {});
+    // Guardar métricas en su propia clave `sponsor_metrics` (cero riesgo de pisar sorteos, cancha abierta o cashback)
+    patchCloudSettingJson('sponsor_metrics', (latest) => {
+      const prev = latest && typeof latest === 'object' ? latest : {};
+      const row = prev[campaignId] || {};
+      return {
+        ...prev,
+        [campaignId]: {
+          impressions: (Number(row.impressions) || 0) + (field === 'impressions' ? 1 : 0),
+          clicks: (Number(row.clicks) || 0) + (field === 'clicks' ? 1 : 0),
+        },
+      };
+    }).catch(() => {});
   }, []);
 
   const handleTrackSponsorImpression = useCallback(
@@ -824,8 +844,25 @@ export default function App() {
           }
           if (cloudData.sponsorsConfig) {
             const cleanSp = normalizeSponsorsConfig(cloudData.sponsorsConfig);
-            setSponsorsConfig(cleanSp);
-            writeCachedSponsorsConfig(cleanSp);
+            const metricsMap = cloudData.sponsorMetrics && typeof cloudData.sponsorMetrics === 'object'
+              ? cloudData.sponsorMetrics
+              : null;
+            const mergedSp = metricsMap
+              ? {
+                  ...cleanSp,
+                  campaigns: (cleanSp.campaigns || []).map((c) => {
+                    const m = metricsMap[c.id];
+                    if (!m) return c;
+                    return {
+                      ...c,
+                      impressions: Math.max(Number(c.impressions) || 0, Number(m.impressions) || 0),
+                      clicks: Math.max(Number(c.clicks) || 0, Number(m.clicks) || 0),
+                    };
+                  }),
+                }
+              : cleanSp;
+            setSponsorsConfig(mergedSp);
+            writeCachedSponsorsConfig(mergedSp);
           }
         }
 
@@ -958,6 +995,28 @@ export default function App() {
             mergeListById(prev, next, false).sort((a, b) => (a.sortOrder || 10) - (b.sortOrder || 10))
           );
         }
+      },
+      onComplaintChange: (payload) => {
+        if (!mounted) return;
+        if (payload.eventType === 'DELETE') {
+          const oldId = payload.old?.id;
+          const oldCode = payload.old?.code;
+          setComplaints((prev) =>
+            prev.filter((c) => c.id !== oldId && (!oldCode || c.code !== oldCode))
+          );
+          return;
+        }
+        const next = dbToComplaint(payload.new);
+        if (!next) return;
+        setComplaints((prev) => {
+          const exists = prev.some((c) => (c.code && c.code === next.code) || (c.id && c.id === next.id));
+          if (exists) {
+            return prev.map((c) =>
+              (c.code && c.code === next.code) || (c.id && c.id === next.id) ? { ...c, ...next } : c
+            );
+          }
+          return [next, ...prev];
+        });
       },
       onSettingChange: (payload) => {
         if (!mounted || !payload?.new) return;
@@ -2305,71 +2364,183 @@ export default function App() {
   );
 
   const handleRequestTournamentInscription = useCallback(
-    async ({ tournamentId, playerId }) => {
+    async ({ tournamentId, playerId, categoryIds = [] }) => {
       if (!requireAuth('inscribirte en un torneo')) return;
-      const target = tournaments.find((t) => t.id === tournamentId);
+      const target = tournamentsRef.current.find((t) => t.id === tournamentId);
       if (!target || !playerId) return;
+
+      const playersMap = {};
+      (playersRef.current || []).forEach((p) => {
+        playersMap[p.id] = p;
+      });
+      const pro = getTournamentProConfig(target, playersMap);
+      const pickedIds =
+        Array.isArray(categoryIds) && categoryIds.length > 0
+          ? categoryIds
+          : [pro.categories[0]?.id || 'cat-main'];
+
+      const nextCategories = pro.categories.map((c) =>
+        pickedIds.includes(c.id)
+          ? {
+              ...c,
+              pendingPaymentIds: Array.from(new Set([...(c.pendingPaymentIds || []), playerId])),
+            }
+          : c
+      );
+
       const updated = {
         ...target,
         pendingPaymentIds: Array.from(new Set([...(target.pendingPaymentIds || []), playerId])),
+        bracketResults: {
+          ...(target.bracketResults || {}),
+          _pro: {
+            ...pro,
+            categories: nextCategories,
+          },
+        },
       };
-      setTournaments((prev) => prev.map((t) => (t.id === tournamentId ? updated : t)));
+
+      tournamentsRef.current = tournamentsRef.current.map((t) =>
+        t.id === tournamentId ? updated : t
+      );
+      setTournaments(tournamentsRef.current);
       try {
         await upsertCloudTournament(updated);
       } catch (err) {
         console.error('[TOTAL TENIS] Error guardando preinscripción:', err);
       }
     },
-    [requireAuth, tournaments]
+    [requireAuth]
   );
 
   const handleAdminApproveTournamentPayment = useCallback(
-    async (tournamentId, playerId) => {
-      const target = tournaments.find((t) => t.id === tournamentId);
-      if (!target) return;
-      const updated = {
-        ...target,
-        pendingPaymentIds: (target.pendingPaymentIds || []).filter((id) => id !== playerId),
-        participantsIds: Array.from(new Set([...(target.participantsIds || []), playerId])),
-      };
-      setTournaments((prev) => prev.map((t) => (t.id === tournamentId ? updated : t)));
-      try {
-        await upsertCloudTournament(updated);
-        sendPushNotification({
-          targetPlayerIds: resolvePushRecipients([playerId], playersRef.current),
-          title: '¡Cupo de torneo confirmado!',
-          message: `Tu inscripción en ${target.name} fue validada. Ya figuras en el cuadro oficial.`,
-          path: '/',
+    async (tournamentId, playerId, specificCategoryId = null) => {
+      if (!tournamentId || !playerId) return;
+      await runWithLock(`approve-tourney-${tournamentId}-${playerId}`, async () => {
+        const target = tournamentsRef.current.find((t) => t.id === tournamentId);
+        if (!target) return;
+
+        const playersMap = {};
+        (playersRef.current || []).forEach((p) => {
+          playersMap[p.id] = p;
         });
-      } catch (err) {
-        console.error('[TOTAL TENIS] Error aprobando torneo:', err);
-      }
-      showToast('Pago validado. El jugador ya figura inscrito oficialmente en el cuadro.', 'success');
+        const pro = getTournamentProConfig(target, playersMap);
+
+        // Determinar exactamente qué categoría(s) aprobar
+        let targetCatIds = [];
+        if (specificCategoryId && pro.categories.some((c) => c.id === specificCategoryId)) {
+          targetCatIds = [specificCategoryId];
+        } else {
+          const pendingCats = pro.categories
+            .filter((c) => (c.pendingPaymentIds || []).includes(playerId))
+            .map((c) => c.id);
+          if (pendingCats.length > 0) {
+            targetCatIds = pendingCats;
+          } else {
+            const pl = playersMap[playerId];
+            const plCat = String(PlayersData.getCategoryByPoints(pl?.points)?.name || '').toLowerCase();
+            const matched = pro.categories.find((c) => {
+              const lbl = String(c.label || '').trim().toLowerCase();
+              return lbl && (plCat === lbl || plCat.startsWith(lbl) || lbl.startsWith(plCat));
+            });
+            targetCatIds = [matched?.id || pro.categories[0]?.id || 'cat-main'];
+          }
+        }
+
+        const nextCategories = pro.categories.map((c) => {
+          if (!targetCatIds.includes(c.id)) return c;
+          return {
+            ...c,
+            pendingPaymentIds: (c.pendingPaymentIds || []).filter((id) => id !== playerId),
+            participantsIds: Array.from(new Set([...(c.participantsIds || []), playerId])),
+          };
+        });
+
+        const allApproved = Array.from(
+          new Set([
+            ...(target.participantsIds || []),
+            ...nextCategories.flatMap((c) => c.participantsIds || []),
+            playerId,
+          ])
+        );
+        const remainingPendingInCats = new Set(
+          nextCategories.flatMap((c) => c.pendingPaymentIds || [])
+        );
+        const allPending = Array.from(
+          new Set([
+            ...(target.pendingPaymentIds || []).filter(
+              (id) => id !== playerId || remainingPendingInCats.has(id)
+            ),
+            ...Array.from(remainingPendingInCats),
+          ])
+        );
+
+        const updated = {
+          ...target,
+          pendingPaymentIds: allPending,
+          participantsIds: allApproved,
+          bracketResults: {
+            ...(target.bracketResults || {}),
+            _pro: {
+              ...pro,
+              categories: nextCategories,
+            },
+          },
+        };
+
+        tournamentsRef.current = tournamentsRef.current.map((t) =>
+          t.id === tournamentId ? updated : t
+        );
+        setTournaments(tournamentsRef.current);
+
+        try {
+          await upsertCloudTournament(updated);
+          const approvedLabels = nextCategories
+            .filter((c) => targetCatIds.includes(c.id))
+            .map((c) => c.label)
+            .join(', ');
+          sendPushNotification({
+            targetPlayerIds: resolvePushRecipients([playerId], playersRef.current),
+            title: '¡Cupo de torneo confirmado!',
+            message: `Tu inscripción en ${target.name}${approvedLabels ? ` (${approvedLabels})` : ''} fue validada. Ya figuras en el cuadro oficial.`,
+            path: '/',
+          });
+        } catch (err) {
+          console.error('[TOTAL TENIS] Error aprobando torneo:', err);
+          showToast('Error guardando la aprobación en Supabase. Intenta nuevamente.', 'warning');
+          return;
+        }
+        showToast('Pago validado. El jugador ya figura inscrito en su categoría en tiempo real.', 'success');
+      });
     },
-    [tournaments, showToast]
+    [showToast]
   );
 
   const handleAdminUpdateBracketResult = useCallback(
     async (tournamentId, matchId, resultObj) => {
-      const target = tournaments.find((t) => t.id === tournamentId);
+      const target = tournamentsRef.current.find((t) => t.id === tournamentId);
       if (!target) return;
       const updated = {
         ...target,
         bracketResults: { ...(target.bracketResults || {}), [matchId]: resultObj },
       };
-      setTournaments((prev) => prev.map((t) => (t.id === tournamentId ? updated : t)));
+      tournamentsRef.current = tournamentsRef.current.map((t) =>
+        t.id === tournamentId ? updated : t
+      );
+      setTournaments(tournamentsRef.current);
       try {
         await upsertCloudTournament(updated);
       } catch (err) {
         console.error('[TOTAL TENIS] Error guardando llave:', err);
       }
     },
-    [tournaments]
+    []
   );
 
   const handleSaveTournament = useCallback(async (updatedTournament) => {
     if (!updatedTournament?.id) return;
-    setTournaments((prev) => mergeListById(prev, updatedTournament, true));
+    tournamentsRef.current = mergeListById(tournamentsRef.current, updatedTournament, true);
+    setTournaments(tournamentsRef.current);
     try {
       await upsertCloudTournament(updatedTournament);
     } catch (err) {
@@ -2377,44 +2548,83 @@ export default function App() {
     }
   }, []);
 
-  const handleSaveEventAnnouncement = useCallback(async (nextAnnouncement) => {
-    const cleanAnn = normalizeEventAnnouncement(nextAnnouncement);
-    const baseSp = normalizeSponsorsConfig(sponsorsConfigRef.current);
-    const nextCfg = { ...baseSp, eventAnnouncement: cleanAnn };
-    setSponsorsConfig(nextCfg);
-    writeCachedSponsorsConfig(nextCfg);
-    try {
-      await saveCloudSetting('sponsors_config', nextCfg);
-    } catch (err) {
-      console.error('[TOTAL TENIS] Error guardando anuncio de evento:', err);
-    }
-  }, []);
-
-  const persistOpenCourtSlots = useCallback(async (nextSlots) => {
-    const cleaned = getActiveOpenCourtSlots(nextSlots);
-    const baseSp = normalizeSponsorsConfig(sponsorsConfigRef.current);
-    const nextCfg = { ...baseSp, openCourtSlots: cleaned };
-    setSponsorsConfig(nextCfg);
-    writeCachedSponsorsConfig(nextCfg);
-    try {
-      await saveCloudSetting('sponsors_config', nextCfg);
-    } catch (err) {
-      console.error('[TOTAL TENIS] Error guardando Cancha Abierta:', err);
-    }
-  }, []);
-
   const persistSponsorsMetaPatch = useCallback(async (patchObj) => {
     const baseSp = normalizeSponsorsConfig(sponsorsConfigRef.current);
-    const nextCfg = { ...baseSp, ...patchObj };
-    setSponsorsConfig(nextCfg);
-    writeCachedSponsorsConfig(nextCfg);
+    const localNext = { ...baseSp, ...patchObj };
+    setSponsorsConfig(localNext);
+    writeCachedSponsorsConfig(localNext);
     try {
-      await saveCloudSetting('sponsors_config', nextCfg);
+      const merged = await patchCloudSettingJson(
+        'sponsors_config',
+        (latest) => ({ ...normalizeSponsorsConfig(latest), ...patchObj }),
+        localNext
+      );
+      if (merged) {
+        const clean = normalizeSponsorsConfig(merged);
+        setSponsorsConfig(clean);
+        writeCachedSponsorsConfig(clean);
+        return clean;
+      }
     } catch (err) {
       console.error('[TOTAL TENIS] Error guardando configuración operativa:', err);
     }
-    return nextCfg;
+    return localNext;
   }, []);
+
+  const handleSaveEventAnnouncement = useCallback(
+    async (nextAnnouncement) => {
+      const cleanAnn = normalizeEventAnnouncement(nextAnnouncement);
+      await persistSponsorsMetaPatch({ eventAnnouncement: cleanAnn });
+    },
+    [persistSponsorsMetaPatch]
+  );
+
+  const persistOpenCourtSlots = useCallback(
+    async (nextSlots) => {
+      const cleaned = getActiveOpenCourtSlots(nextSlots);
+      await persistSponsorsMetaPatch({ openCourtSlots: cleaned });
+    },
+    [persistSponsorsMetaPatch]
+  );
+
+  const handleAdminToggleComplaintStatus = useCallback(
+    async (codeOrId, nextStatus) => {
+      if (!codeOrId) return;
+      const cleanStatus = nextStatus === 'ATENDIDA' ? 'ATENDIDA' : 'REGISTRADA';
+      setComplaints((prev) =>
+        prev.map((c) =>
+          c.code === codeOrId || c.id === codeOrId ? { ...c, status: cleanStatus } : c
+        )
+      );
+      try {
+        await updateCloudComplaintStatus(codeOrId, cleanStatus);
+        showToast(
+          cleanStatus === 'ATENDIDA'
+            ? `Reclamación ${codeOrId} marcada como ATENDIDA en Supabase.`
+            : `Reclamación ${codeOrId} reabierta.`,
+          'success'
+        );
+      } catch (err) {
+        console.error('[TOTAL TENIS] Error actualizando reclamación:', err);
+        showToast('No se pudo actualizar el estado de la reclamación en Supabase.', 'warning');
+      }
+    },
+    [showToast]
+  );
+
+  const handleAdminResolveProShopOrder = useCallback(
+    async (orderId, nextStatus = 'DELIVERED') => {
+      const existing = Array.isArray(sponsorsConfigRef.current?.proShopOrders)
+        ? sponsorsConfigRef.current.proShopOrders
+        : [];
+      const nextOrders = existing.map((o) =>
+        o.id === orderId ? { ...o, status: nextStatus, resolvedAt: new Date().toISOString() } : o
+      );
+      await persistSponsorsMetaPatch({ proShopOrders: nextOrders });
+      showToast('Pedido Pro Shop actualizado.', 'success');
+    },
+    [persistSponsorsMetaPatch, showToast]
+  );
 
   const handleSaveRafflesConfig = useCallback(
     async (nextRaffles) => {
@@ -4148,14 +4358,34 @@ export default function App() {
         gemLedger={gemLedger}
         theme={theme}
         onProductsUpdated={setProducts}
-        onProShopRedeem={({ gemsSpent, productName }) =>
-          handleDeductGemsForUnlock({
+        onProShopRedeem={async ({ productId, gemsSpent, productName, ledgerEntry }) => {
+          await handleDeductGemsForUnlock({
             gemsCost: gemsSpent,
             patchPlayer: {},
             ledgerTitle: `Pro Shop: ${productName}`,
             ledgerDetail: 'Canje en Almacén TOTAL TENIS',
-          })
-        }
+          });
+          if (currentUser?.id && Number(gemsSpent) > 0) {
+            const existingOrders = Array.isArray(sponsorsConfigRef.current?.proShopOrders)
+              ? sponsorsConfigRef.current.proShopOrders
+              : [];
+            const newOrder = {
+              id: `ord-${Date.now()}`,
+              productId: productId || '',
+              productName: productName || 'Canje Pro Shop',
+              playerId: currentUser.id,
+              playerName: currentUser.name,
+              playerWhatsapp: currentUser.whatsapp || '',
+              gemsSpent: Number(gemsSpent) || 0,
+              detail: ledgerEntry?.detail || 'Almacén TOTAL TENIS',
+              status: 'PENDING',
+              createdAt: new Date().toISOString(),
+            };
+            await persistSponsorsMetaPatch({
+              proShopOrders: [newOrder, ...existingOrders].slice(0, 120),
+            });
+          }
+        }}
         onSubmitCashbackClaim={handleSubmitCashbackClaim}
         onOpenRaffles={() => setRafflesModalOpen(true)}
         onOpenVipCard={() => setVipScaleModal({ open: true, tab: 'vip' })}
@@ -4299,7 +4529,10 @@ export default function App() {
         pauseRequests={sponsorsConfig?.pauseRequests || []}
         inactivityAppliedMonths={sponsorsConfig?.inactivityAppliedMonths || {}}
         cashbackClaims={sponsorsConfig?.cashbackClaims || []}
+        proShopOrders={sponsorsConfig?.proShopOrders || []}
         onAdminResolveCashbackClaim={handleAdminResolveCashbackClaim}
+        onAdminResolveProShopOrder={handleAdminResolveProShopOrder}
+        onAdminToggleComplaintStatus={handleAdminToggleComplaintStatus}
         onAdminRespondPauseRequest={handleAdminRespondPauseRequest}
         onAdminApplyMonthlyInactivity={handleAdminApplyMonthlyInactivity}
         onUnlockAdminSession={(val) => {
@@ -4548,13 +4781,16 @@ export default function App() {
         onAdminRunRaffleDraw={handleAdminRunRaffleDraw}
         onAdminSaveSponsors={async (cfg) => {
           const clean = normalizeSponsorsConfig(cfg);
-          setSponsorsConfig(clean);
-          writeCachedSponsorsConfig(clean);
-          try {
-            await saveCloudSetting('sponsors_config', clean);
-          } catch {
-            // continuar
-          }
+          await persistSponsorsMetaPatch({
+            titleSponsorActive: clean.titleSponsorActive,
+            titleSponsorName: clean.titleSponsorName,
+            titleSponsorUrl: clean.titleSponsorUrl,
+            weatherSponsorActive: clean.weatherSponsorActive,
+            weatherSponsorName: clean.weatherSponsorName,
+            raffleSponsorActive: clean.raffleSponsorActive,
+            rafflePrizeText: clean.rafflePrizeText,
+            campaigns: clean.campaigns,
+          });
         }}
         onPreviewSponsorInterstitial={(campaign) => {
           setAdminModalOpen(false);
