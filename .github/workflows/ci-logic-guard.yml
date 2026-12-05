@@ -26,5 +26,5 @@ jobs:
       - name: Verificar compilación de producción (Vite Build)
         run: npm run build
 
-      - name: Ejecutar Guardián de Lógica y Contratos (21 pruebas)
+      - name: Ejecutar Guardián de Lógica y Contratos (25 pruebas)
         run: node tests/qa-logic-audit.mjs
