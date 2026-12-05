@@ -32,6 +32,7 @@ import {
   buildProCategoryBracket,
   computeDaysLeftInfo,
   formatTournamentLiveScore,
+  getTournamentEnrollmentSummary,
   getTournamentProConfig,
   isPrivateRoomExpired,
   isPrivateTournament,
@@ -650,19 +651,19 @@ export default function TorneosView({
   const myPrivateTournaments = useMemo(() => {
     if (!currentUser?.id) return [];
     return privateTournaments.filter((t) => {
-      const pro = getTournamentProConfig(t);
+      const pro = getTournamentProConfig(t, playersMap);
       const enrolled = pro.categories.some((c) => (c.participantsIds || []).includes(currentUser.id));
       return pro.creatorId === currentUser.id || enrolled || isAdmin;
     });
-  }, [privateTournaments, currentUser?.id, isAdmin]);
+  }, [privateTournaments, currentUser?.id, isAdmin, playersMap]);
 
   const myCreatedActivePrivateCount = useMemo(() => {
     if (!currentUser?.id) return 0;
     return privateTournaments.filter((t) => {
-      const pro = getTournamentProConfig(t);
+      const pro = getTournamentProConfig(t, playersMap);
       return pro.creatorId === currentUser.id && t.status !== 'FINISHED';
     }).length;
-  }, [privateTournaments, currentUser?.id]);
+  }, [privateTournaments, currentUser?.id, playersMap]);
 
   const selectedTournament = useMemo(
     () => effectiveTournaments.find((t) => t.id === selectedTournamentId) || null,
@@ -670,8 +671,8 @@ export default function TorneosView({
   );
 
   const activePro = useMemo(
-    () => (selectedTournament ? getTournamentProConfig(selectedTournament) : null),
-    [selectedTournament]
+    () => (selectedTournament ? getTournamentProConfig(selectedTournament, playersMap) : null),
+    [selectedTournament, playersMap]
   );
 
   const activeCategoryObj = useMemo(() => {
@@ -719,14 +720,14 @@ export default function TorneosView({
     if (!deepLinkTournamentId) return;
     const found = effectiveTournaments.find((t) => t.id === deepLinkTournamentId);
     if (found) {
-      const pro = getTournamentProConfig(found);
+      const pro = getTournamentProConfig(found, playersMap);
       setActiveTab(pro.visibility === 'PRIVATE' ? 'privadas' : 'torneos');
       setSelectedTournamentId(found.id);
       setSelectedCategoryId(pro.categories[0]?.id || 'cat-main');
       setModalSection('cuadro');
       if (onConsumeTournamentDeepLink) onConsumeTournamentDeepLink();
     }
-  }, [deepLinkTournamentId, effectiveTournaments, onConsumeTournamentDeepLink]);
+  }, [deepLinkTournamentId, effectiveTournaments, playersMap, onConsumeTournamentDeepLink]);
 
   const safeSnapshots = useMemo(() => {
     if (seasonSnapshots?.seasons?.length) return seasonSnapshots;
@@ -794,8 +795,12 @@ export default function TorneosView({
 
   const handleOpenTournamentModal = (tournament, defaultSection = 'cuadro') => {
     triggerHaptic('light');
-    const pro = getTournamentProConfig(tournament);
-    const firstCat = pro.categories[0];
+    const pro = getTournamentProConfig(tournament, playersMap);
+    const myEnrolledCat = currentUser?.id
+      ? pro.categories.find((c) => (c.participantsIds || []).includes(currentUser.id))
+      : null;
+    const firstWithPlayers = pro.categories.find((c) => (c.participantsIds || []).length > 0);
+    const firstCat = myEnrolledCat || firstWithPlayers || pro.categories[0];
     setSelectedTournamentId(tournament.id);
     setSelectedCategoryId(firstCat?.id || 'cat-main');
     setModalSection(defaultSection);
@@ -809,7 +814,7 @@ export default function TorneosView({
       if (onOpenAuth) onOpenAuth('login');
       return;
     }
-    const pro = getTournamentProConfig(tournament);
+    const pro = getTournamentProConfig(tournament, playersMap);
     if (pro.inscriptionDeadline) {
       const dl = computeDaysLeftInfo(pro.inscriptionDeadline);
       if (dl?.expired) {
@@ -840,7 +845,7 @@ export default function TorneosView({
 
   const handleSendPaymentVoucher = () => {
     if (!paymentTournament || !currentUser) return;
-    const pro = getTournamentProConfig(paymentTournament);
+    const pro = getTournamentProConfig(paymentTournament, playersMap);
     const pickedIds =
       chosenCategoriesMulti.length > 0
         ? chosenCategoriesMulti
@@ -873,15 +878,16 @@ export default function TorneosView({
       },
     };
 
-    if (onSaveTournament) {
-      onSaveTournament(updatedTournament);
-    } else if (onRequestTournamentInscription) {
+    if (onRequestTournamentInscription) {
       onRequestTournamentInscription({
         tournamentId: paymentTournament.id,
         playerId: currentUser.id,
+        categoryIds: pickedIds,
         category: pickedLabels.join(', ') || chosenCategory,
         amount: totalFee,
       });
+    } else if (onSaveTournament) {
+      onSaveTournament(updatedTournament);
     } else {
       setLocalPendingMap((prev) => ({
         ...prev,
@@ -1031,9 +1037,13 @@ export default function TorneosView({
     }
   };
 
-  // Aprobar pago / participante en la categoría activa (Director o Admin)
+  // Aprobar pago / participante en la categoría activa (Director o Admin · escritura atómica única)
   const handleDirectorApprovePlayerInCategory = (playerId, catId) => {
     if (!selectedTournament || !activePro || !isSelectedDirector) return;
+    if (onAdminApproveInscription && !isPrivateTournament(selectedTournament)) {
+      onAdminApproveInscription(selectedTournament.id, playerId, catId);
+      return;
+    }
     const nextCats = activePro.categories.map((c) => {
       if (c.id !== catId) return c;
       return {
@@ -1059,9 +1069,7 @@ export default function TorneosView({
       },
     };
     persistTournamentUpdate(updated);
-    if (onAdminApproveInscription && !isPrivateTournament(selectedTournament)) {
-      onAdminApproveInscription(selectedTournament.id, playerId);
-    } else if (onNotify) {
+    if (onNotify) {
       onNotify('Participante aprobado en la categoría.', 'success');
     }
   };
@@ -1191,8 +1199,13 @@ export default function TorneosView({
 
   const getUserTournamentStatus = (t) => {
     if (!currentUser?.id) return 'NONE';
-    if ((t.participantsIds || []).includes(currentUser.id)) return 'ENROLLED';
-    if ((t.pendingPaymentIds || []).includes(currentUser.id)) return 'PENDING_PAYMENT';
+    const summary = getTournamentEnrollmentSummary(t, playersMap);
+    if (summary.enrolledIds.includes(currentUser.id) || (t.participantsIds || []).includes(currentUser.id)) {
+      return 'ENROLLED';
+    }
+    if (summary.pendingIds.includes(currentUser.id) || (t.pendingPaymentIds || []).includes(currentUser.id)) {
+      return 'PENDING_PAYMENT';
+    }
     return 'NONE';
   };
 
@@ -1329,25 +1342,14 @@ export default function TorneosView({
           ) : (
           <div className="tt-tournaments-grid">
             {filteredOfficialTournaments.map((t, idx) => {
-              const tPro = getTournamentProConfig(t);
+              const tPro = getTournamentProConfig(t, playersMap);
+              const tSummary = getTournamentEnrollmentSummary(t, playersMap);
               const tFmt = MATCH_FORMATS[tPro.matchFormat]?.shortLabel || '';
-              const totalCapacity = tPro.categories.reduce(
-                (s, c) => s + (Number(c.drawSize) || 16),
-                0
-              );
-              const totalRealEnrolled = tPro.categories.reduce(
-                (s, c) => s + (Array.isArray(c.participantsIds) ? c.participantsIds.length : 0),
-                0
-              );
               const club = getClubById(clubs, t.clubId);
-              const enrolledCount = Math.max(
-                (t.participantsIds || []).length,
-                t.status === 'IN_PLAY'
-                  ? Math.min(t.drawSize, players.length)
-                  : Math.min(Math.max(0, t.drawSize - 5), players.length)
-              );
-              const spotsLeft = Math.max(0, t.drawSize - enrolledCount);
-              const fillPct = Math.min(100, Math.round((enrolledCount / t.drawSize) * 100));
+              const enrolledCount = tSummary.enrolledCount;
+              const totalCapacity = tSummary.totalCapacity;
+              const spotsLeft = tSummary.spotsLeft;
+              const fillPct = tSummary.fillPct;
               const userStatus = getUserTournamentStatus(t);
               const statusChip =
                 t.status === 'IN_PLAY'
@@ -1405,7 +1407,7 @@ export default function TorneosView({
 
                     <div className="tt-spots-box">
                       <div className="tt-spots-head">
-                        <span><strong>{enrolledCount}</strong>/{t.drawSize} cupos</span>
+                        <span><strong>{enrolledCount}</strong>/{totalCapacity} cupos</span>
                         <span>{spotsLeft > 0 ? `Quedan ${spotsLeft}` : 'Cuadro lleno'}</span>
                       </div>
                       <div className="tt-spots-track"><div className="tt-spots-fill" style={{ width: `${fillPct}%` }} /></div>
@@ -1890,7 +1892,7 @@ export default function TorneosView({
                     }}
                   >
                     <span>{cat.label}</span>
-                    <small>{(cat.participantsIds || []).length}</small>
+                    <small>{(cat.participantsIds || []).filter((id) => Boolean(playersMap[id])).length}</small>
                   </button>
                 ))}
               </div>
@@ -2112,11 +2114,12 @@ export default function TorneosView({
                     <strong>Cupos libres por categoría</strong>
                     <ul>
                       {activePro.categories.map((c) => {
-                        const free = Math.max(0, (Number(c.drawSize) || 16) - (c.participantsIds || []).length);
+                        const realCount = (c.participantsIds || []).filter((id) => Boolean(playersMap[id])).length;
+                        const free = Math.max(0, (Number(c.drawSize) || 16) - realCount);
                         return (
                           <li key={c.id}>
                             <TTIcon name="check" size={14} style={{ color: '#00DC7D', flexShrink: 0 }} />
-                            <span><b>{c.label}:</b> {free} {free === 1 ? 'cupo libre' : 'cupos libres'} ({(c.participantsIds || []).length}/{c.drawSize})</span>
+                            <span><b>{c.label}:</b> {free} {free === 1 ? 'cupo libre' : 'cupos libres'} ({realCount}/{c.drawSize})</span>
                           </li>
                         );
                       })}
@@ -2240,7 +2243,7 @@ export default function TorneosView({
         isTopLayer
       >
         {paymentTournament && (() => {
-          const payPro = getTournamentProConfig(paymentTournament);
+          const payPro = getTournamentProConfig(paymentTournament, playersMap);
           const payChan = payPro.paymentConfig || PAYMENT_CHANNELS;
           const catCount = Math.max(1, chosenCategoriesMulti.length);
           const totalAmount = (Number(paymentTournament.entryFee) || 0) * catCount;
@@ -2263,7 +2266,8 @@ export default function TorneosView({
                   <label>Elige tu(s) categoría(s) — puedes marcar más de una</label>
                   <div className="tt-tmd-cats-wrap">
                     {payPro.categories.map((c) => {
-                      const free = Math.max(0, (Number(c.drawSize) || 16) - (c.participantsIds || []).length);
+                      const realCount = (c.participantsIds || []).filter((id) => Boolean(playersMap[id])).length;
+                      const free = Math.max(0, (Number(c.drawSize) || 16) - realCount);
                       const checked = chosenCategoriesMulti.includes(c.id);
                       return (
                         <button
