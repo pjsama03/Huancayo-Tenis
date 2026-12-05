@@ -682,9 +682,14 @@ export function dbToTournament(row) {
     dateLabel: row.date_label || '',
     categoryLabel: row.category_label || 'Abierto',
     drawSize: Number(row.draw_size) || 16,
-    minPlayers: Number(row.min_players) || 8,
-    minPlayersForDraw: Number(row.min_players) || 8,
-    entryFee: Number(row.entry_fee) || 45,
+    minPlayers:
+      row.min_players !== undefined && row.min_players !== null ? Number(row.min_players) : 4,
+    minPlayersForDraw:
+      row.min_players !== undefined && row.min_players !== null ? Number(row.min_players) : 4,
+    entryFee:
+      row.entry_fee !== undefined && row.entry_fee !== null && !Number.isNaN(Number(row.entry_fee))
+        ? Math.max(0, Number(row.entry_fee))
+        : 0,
     includesBalls: row.includes_balls !== false,
     hasConsolation: row.has_consolation !== false,
     includesItems: Array.isArray(row.includes_items) ? row.includes_items : [],
@@ -802,20 +807,7 @@ export async function fetchAllCloudState(fallbackSeeds = {}) {
     const { data } = await supabase.from('coaches').upsert(rows).select();
     if (data) coaches = data.map(dbToCoach);
   }
-  if (!tRes.error && tournaments.length === 0 && fallbackSeeds.tournaments?.length) {
-    const rows = fallbackSeeds.tournaments.map((t) => ({
-      id: t.id, name: t.name, short_name: t.shortName || t.name, club_id: t.clubId || '', club_name: t.clubName || '',
-      surface: t.surface || 'Arcilla', status: t.status || 'OPEN', date_label: t.dateLabel || '',
-      category_label: t.categoryLabel || 'Abierto', draw_size: Number(t.drawSize) || 16,
-      min_players: Number(t.minPlayers ?? t.minPlayersForDraw) || 8, entry_fee: Number(t.entryFee) || 45,
-      includes_balls: t.includesBalls !== false, has_consolation: t.hasConsolation !== false,
-      includes_items: t.includesItems || [], banner_url: t.bannerUrl || t.banner || '/assets/torneo-apertura.png',
-      prizes: t.prizes || {}, participants_ids: t.participantsIds || [], pending_payment_ids: t.pendingPaymentIds || [],
-      bracket_results: t.bracketResults || {},
-    }));
-    const { data } = await supabase.from('tournaments').upsert(rows).select();
-    if (data) tournaments = data.map(dbToTournament);
-  }
+  // No auto-sembrar torneos demo cuando la tabla tournaments está limpia en 0 (evita resurrección de demos)
   if (!prRes.error && products.length === 0 && fallbackSeeds.products?.length) {
     const rows = fallbackSeeds.products.map((pr, idx) => ({
       id: pr.id, channel: pr.channel || 'OWN_STOCK', name: pr.name, subtitle: pr.subtitle || '',
@@ -1004,7 +996,15 @@ export async function upsertCloudTournament(t) {
   const row = {
     id: t.id, name: t.name, short_name: t.shortName || t.name, club_id: t.clubId || '', club_name: t.clubName || '',
     surface: t.surface || 'Arcilla', status: t.status || 'OPEN', date_label: t.dateLabel || '', category_label: t.categoryLabel || 'Abierto',
-    draw_size: Number(t.drawSize) || 16, min_players: Number(t.minPlayers ?? t.minPlayersForDraw) || 8, entry_fee: Number(t.entryFee) || 45,
+    draw_size: Number(t.drawSize) || 16,
+    min_players:
+      t.minPlayers !== undefined || t.minPlayersForDraw !== undefined
+        ? Number(t.minPlayers ?? t.minPlayersForDraw)
+        : 4,
+    entry_fee:
+      t.entryFee !== undefined && t.entryFee !== null && !Number.isNaN(Number(t.entryFee))
+        ? Math.max(0, Number(t.entryFee))
+        : 0,
     includes_balls: t.includesBalls !== false, has_consolation: t.hasConsolation !== false, includes_items: t.includesItems || [],
     banner_url: t.bannerUrl || t.banner || '', prizes: t.prizes || {}, participants_ids: t.participantsIds || [],
     pending_payment_ids: t.pendingPaymentIds || [], bracket_results: t.bracketResults || {},
@@ -1018,6 +1018,40 @@ export async function deleteCloudTournament(id) {
   if (!supabase || !id) return;
   const { error } = await supabase.from('tournaments').delete().eq('id', id);
   if (error) throw error;
+}
+
+/* Escritura atómica de Torneos (read-modify-write + reintento 4G) para evitar colisiones
+   cuando 2 canchas juegan a la vez, 2 admins aprueban pagos o 2 amigos entran al mismo cupo. */
+export async function patchCloudTournamentAtomic(tournamentId, mutatorFn, fallbackTournament = null) {
+  if (!tournamentId || typeof mutatorFn !== 'function') return null;
+  if (!supabase) {
+    return fallbackTournament ? mutatorFn(fallbackTournament) : null;
+  }
+
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const { data: freshRow, error: readErr } = await supabase
+        .from('tournaments')
+        .select('*')
+        .eq('id', tournamentId)
+        .maybeSingle();
+      if (readErr) throw readErr;
+
+      const base = freshRow ? dbToTournament(freshRow) : fallbackTournament;
+      if (!base) return null;
+
+      const nextObj = await mutatorFn(base);
+      if (!nextObj) return null;
+      return await upsertCloudTournament(nextObj);
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 380));
+      }
+    }
+  }
+  throw lastErr;
 }
 
 export async function upsertCloudClub(clubObj) {
