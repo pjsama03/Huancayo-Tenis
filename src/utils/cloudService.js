@@ -722,6 +722,27 @@ export function dbToProduct(row) {
   };
 }
 
+export function dbToComplaint(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    id: row.id,
+    code: row.code || row.id,
+    playerId: row.player_id || row.playerId || null,
+    fullName: row.full_name || row.fullName || 'Consumidor',
+    docType: row.doc_type || row.docType || 'DNI',
+    docNumber: row.doc_number || row.docNumber || '',
+    email: row.email || '',
+    phone: row.phone || '',
+    claimType: row.claim_type || row.claimType || 'Reclamo',
+    amount: row.amount || '',
+    detail: row.detail || '',
+    consumerRequest: row.consumer_request || row.consumerRequest || '',
+    status: row.status || 'REGISTRADA',
+    createdAt: row.created_at || row.createdAt || null,
+  };
+}
+
 /* --------------------------------------------------------------------------
    6. CARGA INICIAL + CRUD EN VIVO + TOPE 500 PARTIDOS + TUTELA / EMANCIPACIÓN
    -------------------------------------------------------------------------- */
@@ -744,7 +765,7 @@ export async function fetchAllCloudState(fallbackSeeds = {}) {
   const challenges = (chRes.data || []).map(dbToChallenge);
   let tournaments = (tRes.data || []).map(dbToTournament);
   let products = (prRes.data || []).map(dbToProduct);
-  const complaints = cpRes.data || [];
+  const complaints = (cpRes.data || []).map(dbToComplaint);
 
   if (!pRes.error && players.length === 0 && fallbackSeeds.players?.length) {
     const { data } = await supabase.from('profiles').upsert(fallbackSeeds.players.map((p) => playerToDb({ ...p, isDemo: true }))).select();
@@ -815,10 +836,10 @@ export async function fetchAllCloudState(fallbackSeeds = {}) {
     players, clubs, coaches, challenges, tournaments, products, complaints,
     seasonSnapshots: settingsMap.season_snapshots || null,
     sponsorsConfig: settingsMap.sponsors_config || null,
+    sponsorMetrics: settingsMap.sponsor_metrics || null,
   };
 }
 
-/* Tope automático de 500 partidos en `challenges` (mantiene intacto ELO/récord en `profiles`) */
 export async function enforceChallengeHistoryCap(maxCount = MAX_CHALLENGES_HISTORY) {
   if (!supabase) return 0;
   try {
@@ -1083,8 +1104,27 @@ export async function saveCloudSetting(key, value) {
   if (error) throw error;
 }
 
+/* Lectura fresca + fusión + escritura en app_settings: evita pisar sorteos/cancha abierta/cashback */
+export async function patchCloudSettingJson(key, mutatorFn, fallbackBase = {}) {
+  if (!supabase || !key || typeof mutatorFn !== 'function') return null;
+  const { data } = await supabase
+    .from('app_settings')
+    .select('value')
+    .eq('key', key)
+    .maybeSingle();
+  const latest =
+    data?.value && typeof data.value === 'object' ? data.value : { ...(fallbackBase || {}) };
+  const nextVal = mutatorFn(latest);
+  if (nextVal === null || nextVal === undefined) return latest;
+  const { error } = await supabase
+    .from('app_settings')
+    .upsert({ key, value: nextVal, updated_at: new Date().toISOString() });
+  if (error) throw error;
+  return nextVal;
+}
+
 /* --------------------------------------------------------------------------
-   7. RPCs, PUSH Y REALTIME
+   7. RPCs, RECLAMACIONES PERSISTENTES, PUSH Y REALTIME
    -------------------------------------------------------------------------- */
 export async function submitWeatherReportRpc({ playerId, clubId, conditionKey }) {
   if (!supabase) return { ok: true, gems_awarded: 0, message: 'Actualizado localmente.' };
@@ -1104,7 +1144,27 @@ export async function submitOfficialComplaintRpc(payload) {
     p_consumer_request: payload.consumerRequest || '',
   });
   if (error) throw error;
-  return data;
+  return dbToComplaint(data);
+}
+
+export async function updateCloudComplaintStatus(codeOrId, nextStatus = 'ATENDIDA') {
+  if (!supabase || !codeOrId) return null;
+  const cleanStatus = nextStatus === 'ATENDIDA' ? 'ATENDIDA' : 'REGISTRADA';
+  const { data, error } = await supabase
+    .from('complaints')
+    .update({ status: cleanStatus })
+    .eq('code', codeOrId)
+    .select()
+    .maybeSingle();
+  if (!error && data) return dbToComplaint(data);
+  const { data: byId, error: err2 } = await supabase
+    .from('complaints')
+    .update({ status: cleanStatus })
+    .eq('id', codeOrId)
+    .select()
+    .maybeSingle();
+  if (err2) throw err2;
+  return dbToComplaint(byId);
 }
 
 export async function insertGemLedgerEntry({ playerId, type, amount, title, detail = '' }) {
@@ -1142,6 +1202,7 @@ export function subscribeToCloudRealtime(handlers = {}) {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'clubs' }, (p) => handlers.onClubChange?.(p))
     .on('postgres_changes', { event: '*', schema: 'public', table: 'coaches' }, (p) => handlers.onCoachChange?.(p))
     .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, (p) => handlers.onProductChange?.(p))
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'complaints' }, (p) => handlers.onComplaintChange?.(p))
     .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, (p) => handlers.onSettingChange?.(p))
     .subscribe();
   return () => { try { supabase.removeChannel(ch); } catch {} };
