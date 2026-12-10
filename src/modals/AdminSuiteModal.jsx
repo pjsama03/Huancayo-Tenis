@@ -16,7 +16,7 @@ import {
 import { AdminSponsorsManager } from '../components/SponsorPlacements';
 import { AdminRafflesManager } from '../components/RafflesHub';
 import AdminDisputesPanel from '../components/AdminDisputesPanel';
-import { getTournamentProConfig, isPrivateTournament } from '../components/TorneosProParts';
+import { getTournamentProConfig, isPrivateTournament } from '../utils/tournamentEngine';
 import {
   computeMonthlyActivityStatus,
   getPeruDateParts,
